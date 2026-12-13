@@ -1,0 +1,77 @@
+namespace LuxHPA.Protocol;
+
+/// <summary>
+/// Sizes and bounds of the LuxHPA wire contract
+/// </summary>
+/// <remarks>
+/// A player opens two TCP connections to the server: control and audio. Every frame starts with a header of
+/// <see cref="HeaderLength"/> bytes: the magic <c>LUXH</c>, the <see cref="FrameKind"/> and the body length, in
+/// big-endian. A control body is the JSON of a <see cref="Messages.ControlMessage"/>, at most
+/// <see cref="MaxControlBody"/> bytes; an audio body is an <see cref="Framing.AudioHeader"/> followed by the samples,
+/// at most <see cref="MaxAudioBody"/> bytes.
+/// </remarks>
+public static class ProtocolLimits
+{
+    /// <summary>First four bytes of every frame: <c>LUXH</c></summary>
+    internal const uint Magic = 0x4C55_5848;
+
+    /// <summary>Length of the frame header: magic, kind and body length</summary>
+    public const int HeaderLength = 10;
+
+    /// <summary>Length of the metadata that starts every audio body</summary>
+    internal const int AudioMetadataLength = 44;
+
+    /// <summary>Largest control body, in bytes</summary>
+    public const int MaxControlBody = 64 * 1024;
+
+    /// <summary>Largest audio data after the audio metadata, in bytes</summary>
+    internal const int MaxAudioData = 256 * 1024;
+
+    /// <summary>Largest audio body: metadata plus data</summary>
+    public const int MaxAudioBody = AudioMetadataLength + MaxAudioData;
+
+    /// <summary>Largest number of formats in <see cref="Messages.Capabilities"/></summary>
+    internal const int MaxCapabilities = 64;
+
+    /// <summary>
+    /// Largest number of lines in one <see cref="Messages.ControlMessage.LogLines"/> batch, which keeps the batch
+    /// inside <see cref="MaxControlBody"/>
+    /// </summary>
+    public const int MaxLogLines = 32;
+
+    /// <summary>Largest log message, in bytes</summary>
+    public const int MaxLogMessage = 512;
+
+    /// <summary>Largest log component name, in bytes</summary>
+    public const int MaxLogComponent = 32;
+
+    /// <summary>Largest string in <see cref="Messages.PlayerInfo"/> and largest player name, in bytes</summary>
+    public const int MaxInfoText = 256;
+
+    /// <summary>Largest number of rates in one list of <see cref="Messages.PlayerInfo"/></summary>
+    internal const int MaxInfoRates = 64;
+
+    /// <summary>
+    /// Largest number of PCM, native DSD and DoP entries together in <see cref="Messages.DeviceCapabilities"/>
+    /// </summary>
+    internal const int MaxInfoEntries = 64;
+
+    /// <summary>Longest player id, in bytes</summary>
+    internal const int MaxPlayerId = 128;
+
+    /// <summary>A gain of 1 in Q16.16, the highest gain of <see cref="Messages.ControlMessage.Volume"/></summary>
+    public const int UnityGainQ16_16 = 65_536;
+
+    /// <summary>
+    /// The highest neutral volume, of <see cref="Messages.ControlMessage.Volume"/> and
+    /// <see cref="Messages.ControlMessage.DeviceVolumeChanged"/>: the neutral volumes go from 0 to this one
+    /// </summary>
+    public const int MaxVolume = 100;
+
+    /// <summary>
+    /// The level in dB of neutral volume 0 on an output without a hardware volume, where the player applies the volume
+    /// to the samples: its scale runs linear in dB from this level at neutral volume 0 to 0 dB at
+    /// <see cref="MaxVolume"/>
+    /// </summary>
+    public const double SoftwareVolumeMinDb = -60.0;
+}

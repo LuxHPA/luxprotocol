@@ -1,0 +1,509 @@
+# LuxHPA protocol
+
+The protocol between LuxDSP, the server, and its players. A player receives a bit-perfect PCM or DSD stream,
+plays it on its device and reports its state back. `LuxHPA.Protocol` implements it; this page is enough to write a
+player in another language.
+
+Protocol version: **1**.
+
+## Connections
+
+A player opens two TCP connections to the server:
+
+| Connection | Port | Carries |
+|---|---|---|
+| control | 8791 by default (`LUXDSP_PLAYER_CONTROL_BIND`) | JSON control messages, both ways |
+| audio | `audio_port` of `welcome`, 8792 by default (`LUXDSP_PLAYER_AUDIO_BIND`) | `attach_audio` and `audio_attached`, then audio frames from the server only |
+
+The player connects the audio connection to the host of the control connection. The two connections form one
+session; when either closes, the session ends.
+
+## Frames
+
+Every frame is a 10-byte header and a body. Integers are big-endian.
+
+| Bytes | Field | Value |
+|---|---|---|
+| 0–3 | magic | `LUXH` (`0x4C555848`) |
+| 4–5 | kind | 1 control, 2 audio |
+| 6–9 | length | body length in bytes |
+
+| Kind | Body | Length |
+|---|---|---|
+| control | one JSON object, UTF-8 | 0 to 65 536 |
+| audio | 44 bytes of metadata, then the audio data | 44 to 44 + 262 144 |
+
+Audio metadata:
+
+| Bytes | Field | Meaning |
+|---|---|---|
+| 0–15 | session | the session id, raw |
+| 16–23 | epoch | the epoch of the block, nonzero |
+| 24–31 | sequence | block number, from 0 in each epoch |
+| 32–39 | position | first unit of the block |
+| 40–43 | units | units in the block, nonzero |
+
+A unit is one PCM frame, or one DSD bit per channel. The data holds exactly `units` in the epoch format:
+
+- PCM: `units × channels × ⌈valid_bits / 8⌉` bytes, interleaved, in the byte order of `endianness`. An integer sample
+  keeps its significant bits at the top of its bytes.
+- DSD: `units` is a multiple of 8; `units / 8 × channels` bytes, one byte of each channel in turn, bits in
+  `bit_order`.
+
+## Control JSON
+
+A control body is a JSON object whose `type` is the message id; the writer puts `type` first, the reader takes it
+anywhere. The decoder refuses anything else:
+
+- names are snake_case; unknown and duplicate fields are refused;
+- required fields are present and not `null`; an optional field (marked `?` below) may be `null` or absent, and the
+  writer sends `null`;
+- `u64` values travel as decimal strings without leading zeros (`"0"`, `"42"`), so that JavaScript keeps them exact;
+- `SessionId` and `AudioToken` are 16 bytes as exactly 32 lower-case hex digits;
+- enums are strings, the snake_case of their names; other spellings and numbers are refused;
+- `u16`, `u32` and `i32` are JSON numbers;
+- the writer escapes `"`, `\` and characters below U+0020 (`\b \t \n \f \r`, otherwise `\u00xx` in lower-case hex) and
+  writes every other character as raw UTF-8, so both sides produce the same bytes.
+
+Jiffies are the player clock in milliseconds, a `u32` that wraps. The server estimates the clock offset from
+`hello`, `clock_status` and `playback_status`.
+
+After `welcome`, every message carries `session`, the id of `welcome`; a message of another session is a violation.
+Every `epoch` is nonzero. The field tables below omit `session`.
+
+## Handshake
+
+```
+player                                   server
+  control: hello ─────────────────────────►
+         ◄──────────────────────── welcome | reject
+  audio:   attach_audio ──────────────────►
+         ◄─────────────────── audio_attached | reject
+  control:
+         ◄──────────────────────── session_ready
+         ◄──────────────────────── server_volume
+```
+
+1. The player sends `hello` first on the control connection.
+2. The server answers `welcome` with the session, the audio port and a one-time audio token, or `reject`.
+3. The player opens the audio connection and sends `attach_audio` first on it.
+4. The server answers `audio_attached` on the audio connection and `session_ready` on the control connection. The
+   session is ready. `server_volume` follows once the server knows it; until then LuxPlayer takes `returns` as true.
+
+The server waits `timeout_ms` for the first frame of each connection and for the audio connection to attach.
+LuxPlayer waits 10 s for each answer and answers the `heartbeat` that may arrive before `session_ready`.
+
+### Version
+
+`hello` and `welcome` carry `protocol_version`. The server reads a `hello` of another version, or without one, only
+for its player id, name, player version and OS, records the player as refused and answers `reject` with
+`protocol_version_mismatch`. The server accepts only its own version, and LuxPlayer only a `welcome` of its own: on
+another it closes the connections and ends, as on that `reject`.
+
+## Messages
+
+| Id | Direction | Purpose |
+|---|---|---|
+| `hello` | player → server | opens the handshake |
+| `welcome` | server → player | accepts the handshake |
+| `reject` | server → player | refuses the handshake |
+| `attach_audio` | player → server | first message on the audio connection |
+| `audio_attached` | server → player | binds the audio connection to the session |
+| `session_ready` | server → player | the handshake is complete |
+| `server_volume` | server → player | whether the player reports its own levels |
+| `capabilities_changed` | player → server | replaces the capabilities of `hello` |
+| `player_info_changed` | player → server | replaces the information of `hello` |
+| `heartbeat` | both | keepalive |
+| `clock_status` | player → server | player clock |
+| `error` | player → server | a player error |
+| `prepare` | server → player | opens an epoch |
+| `prepared` | player → server | the output is open for the epoch |
+| `prepare_failed` | player → server | the epoch could not open |
+| `start` | server → player | starts playing |
+| `end_of_stream` | server → player | where the audio of the epoch ends |
+| `credit` | player → server | cumulative byte credit |
+| `playback_status` | player → server | state and position |
+| `pause` | server → player | pauses |
+| `resume` | server → player | resumes after `pause` |
+| `pause_for` | server → player | pauses for a duration |
+| `skip` | server → player | skips a duration of output |
+| `resume_at` | server → player | resumes at a player clock deadline |
+| `control_result` | player → server | progress of `pause_for`, `skip`, `resume_at` |
+| `flush` | server → player | discards the epoch |
+| `flushed` | player → server | answers `flush` |
+| `stop` | server → player | closes the epoch |
+| `stopped` | player → server | answers `stop` |
+| `volume` | server → player | the volume of the music server |
+| `volume_applied` | player → server | the gain the player holds |
+| `device_volume_changed` | player → server | a level taken outside the music server |
+| `ir` | player → server | a button of the LMS remote |
+| `log_request` | server → player | asks for log lines |
+| `log_lines` | player → server | answers `log_request` |
+| `set_log_level` | server → player | sets the log level |
+| `log_level_applied` | player → server | answers `set_log_level` |
+
+### Handshake messages
+
+**`hello`** (no `session`)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `player_id` | string | stable id: 1 to 128 ASCII letters, digits, `.`, `_`, `-` |
+| `name` | string | 1 to 256 UTF-8 bytes, no control characters |
+| `info` | PlayerInfo | what the player is and how its output is set up |
+| `capabilities` | Capabilities | the formats the player accepts |
+| `player_jiffies` | u32 | player clock at sending |
+| `protocol_version` | u32 | 1 |
+
+**`welcome`** (carries `session`)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `session` | SessionId | the session |
+| `audio_token` | AudioToken | for `attach_audio`; valid once |
+| `audio_port` | u16 | port of the audio connection, nonzero |
+| `heartbeat_interval_ms` | u32 | heartbeat interval, nonzero (LuxDSP: 2000) |
+| `timeout_ms` | u32 | silence that ends the session, above the interval (LuxDSP: 10 000) |
+| `protocol_version` | u32 | the version of the server |
+
+**`reject`** (no `session`)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `code` | RejectCode | why |
+| `message` | string | readable detail, nonempty |
+
+**`attach_audio`**: `audio_token` (AudioToken), the token of `welcome`.
+
+**`audio_attached`**, **`session_ready`**: no fields.
+
+**`server_volume`**: `returns` (bool). True: the server controls the music server, which takes the player's levels;
+the player sends `device_volume_changed`. False: the player follows the music server and sends no level of its own.
+
+### Player state
+
+**`capabilities_changed`**: `capabilities` (Capabilities). The server prepares only formats the player declares now.
+
+**`player_info_changed`**: `info` (PlayerInfo).
+
+**`heartbeat`**: `nonce` (u64). The server sends one at once and then one every `heartbeat_interval_ms`, with a
+growing nonce; the player answers each with the same nonce and sends its own at the same interval. Each side closes
+the session after `timeout_ms` without any message from the other.
+
+**`clock_status`**: `player_jiffies` (u32), the player clock at sending.
+
+**`error`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `epoch` | u64 | the epoch it concerns |
+| `code` | ErrorCode | what failed |
+| `message` | string | readable detail, nonempty |
+| `fatal` | bool | the session ends |
+
+### Epoch
+
+**`prepare`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `epoch` | u64 | the new epoch, above every earlier one |
+| `format` | AudioFormat | one of the declared formats |
+| `start_position` | u64 | position of the first block |
+| `latency_units` | u64 | units from `start_position` that precede the content: the delay of the DSP chain |
+| `processing` | u64 | identifies the conversion and the DSP profile; an output kept open for another value reopens |
+
+**`prepared`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `epoch` | u64 | the epoch |
+| `format` | AudioFormat | the format of `prepare` |
+| `latency_units` | u64 | the latency of `prepare` |
+| `output` | OutputDevice | the output opened |
+
+**`prepare_failed`**: `epoch` (u64), `code` (ErrorCode), `message` (string, nonempty). The epoch is closed.
+
+**`start`**: `epoch` (u64).
+
+**`end_of_stream`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `epoch` | u64 | the epoch |
+| `next_sequence` | u64 | sequence after the last block |
+| `end_position` | u64 | position after the last unit |
+
+**`credit`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `epoch` | u64 | the epoch |
+| `total_granted_bytes` | u64 | audio data bytes the server may have sent in the epoch so far |
+
+**`playback_status`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `epoch` | u64 | the epoch |
+| `state` | PlaybackState | state of the epoch |
+| `position` | u64 | position presented at the DAC at `observed_jiffies` |
+| `position_quality` | PositionQuality | how the position was obtained |
+| `buffered_units` | u64 | units received and not yet passed to the output |
+| `total_consumed_bytes` | u64 | audio data bytes consumed in the epoch |
+| `underruns` | u64 | times the output ran dry in the epoch and then resumed |
+| `player_jiffies` | u32 | player clock at sending |
+| `observed_jiffies` | u32 | player clock when `position` was observed |
+
+### Commands
+
+**`pause`**, **`resume`**, **`flush`**, **`stop`**: `epoch` (u64).
+
+**`pause_for`**, **`skip`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `epoch` | u64 | the epoch |
+| `command_id` | u64 | nonzero, above the previous command id |
+| `duration_ms` | u32 | length of the pause, or output to skip |
+
+**`resume_at`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `epoch` | u64 | the epoch |
+| `command_id` | u64 | nonzero, above the previous command id |
+| `deadline_jiffies` | u32 | player clock at which the resume point reaches the DAC |
+
+**`control_result`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `epoch` | u64 | the epoch of the command |
+| `command_id` | u64 | the command |
+| `phase` | ControlPhase | how far the command has come |
+| `position` | u64 | position presented at the DAC |
+| `position_quality` | PositionQuality | how the position was obtained |
+| `advanced_units` | u64? | units actually skipped; only with `completed` or `superseded` |
+| `error` | ErrorCode? | present exactly with `rejected` |
+
+**`flushed`**: `epoch` (u64).
+
+**`stopped`**: `epoch` (u64), `position` (u64), the position presented at the DAC when the epoch closed.
+
+### Volume
+
+**`volume`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `epoch` | u64 | the epoch |
+| `left_gain_q16_16` | i32 | gain the music server sends, Q16.16, 0 to 65 536 |
+| `right_gain_q16_16` | i32 | as left |
+| `neutral_volume` | i32 | where the music server volume lies on its scale, 0 to 100 |
+| `fixed` | bool | the music server holds the level fixed: both gains 65 536, `neutral_volume` 100, `reported` false |
+| `reported` | bool | the volume answers the player's latest `device_volume_changed`: the player keeps its level |
+
+**`volume_applied`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `epoch` | u64 | the epoch |
+| `left_gain_q16_16` | i32 | gain the player holds, 0 to 65 536 |
+| `right_gain_q16_16` | i32 | as left |
+| `device` | DeviceVolume? | what the hardware control holds; null when none was written |
+| `player_silence` | bool | the player outputs silence itself for gain 0 |
+
+**`device_volume_changed`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `neutral_volume` | i32 | where the level lies on the player's device scale, 0 to 100 |
+| `device` | DeviceVolume | what the hardware control holds |
+
+### Remote
+
+**`ir`**: `player_jiffies` (u32), when the button was pressed; `code` (u32), the code of the button in the IR file of
+LMS. The server passes it to LMS.
+
+### Log
+
+**`log_request`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `request_id` | u64 | nonzero; the answer carries it back |
+| `after_sequence` | u64 | the lines after this sequence |
+| `max_lines` | u32 | 1 to 32 |
+
+**`log_lines`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `request_id` | u64 | of the request |
+| `lines` | [LogLine] | up to 32, growing sequences |
+| `latest_sequence` | u64 | the latest line of the player, at least the last of `lines` |
+
+**`set_log_level`**, **`log_level_applied`**: `request_id` (u64, nonzero), `level` (LogLevel).
+
+## Records
+
+**AudioFormat**, tagged by `format`:
+
+| `format` | Fields |
+|---|---|
+| `pcm` | `sample_type` PcmSampleType; `valid_bits` u16; `slot_bits` u16; `endianness` Endianness; `sample_rate_hz` u32; `channels` u16 |
+| `dsd` | `packing` DsdPacking; `layout` DsdLayout; `bit_rate_hz` u32 (2 822 400 for DSD64); `channels` u16; `bit_order` DsdBitOrder |
+
+Rates and channels are nonzero. An integer PCM sample has `slot_bits` 16, 24 or 32 and `valid_bits` from 16 to
+`slot_bits`; a float sample has `valid_bits` = `slot_bits` = 32 or 64. `slot_bits` is the container on the device;
+the wire carries `⌈valid_bits / 8⌉` bytes.
+
+**Capabilities**: `formats` [AudioFormat], 1 to 64 without duplicates; `max_audio_payload` u32, the largest audio
+data per block the player takes, 1 to 262 144.
+
+**PlayerInfo**: `version`, `platform`, `options`, `device`. Its strings are at most 256 UTF-8 bytes without control
+characters; the required ones are nonempty. Rate lists hold at most 64 nonzero rates; a device declares at most 64
+PCM, native DSD and DoP entries together.
+
+| Record | Fields |
+|---|---|
+| `version` | `version` string |
+| `platform` | `os` string (`linux`, `macos`, `windows`…); `os_version` string?; `arch` string (`x86_64`, `aarch64`…); `host_name` string? |
+| `options` | `dsd` DsdOutput?; `rates_hz` [u32]? (nonempty); `pcm_sample` DeviceSample?; `access` DeviceAccess; `volume` VolumeControl; `follows_server` bool; `mixer` string?; `output_buffer_bytes` u32; `device_buffer` BufferRequest?; `device_period` PeriodRequest?; `io` OutputIo?; `realtime_priority` u32?; `rate_change_delay_ms` u32; `dsd_switch_delay_ms` u32 |
+| `device` | `backend` OutputBackend; `id` string; `name` string?; `capabilities` DeviceCapabilities?; `query_error` string?; `applied` AppliedBuffer? |
+| DeviceCapabilities | `pcm` [PcmSupport]; `native_dsd` [NativeDsdSupport]; `dop` [DopSupport] |
+| PcmSupport | `sample` DeviceSample; `access` DeviceAccess?; `rates_hz` [u32]; `range` {`min_hz`, `max_hz`}? |
+| NativeDsdSupport | `word` DsdWord; `access` DeviceAccess?; `bit_rates_hz` [u32] |
+| DopSupport | `carrier` DeviceSample; `access` DeviceAccess?; `bit_rates_hz` [u32] |
+| AppliedBuffer | `sample_rate_hz` u32 (nonzero); `buffer_frames` u32?; `period_frames` u32?; `delay_us` u32? |
+| DsdOutput | tagged by `transport`: `native` with `word` DsdWord, or `dop` with `carrier` DeviceSample? |
+| BufferRequest | `{"milliseconds": n}` or `{"frames": n}` |
+| PeriodRequest | `{"count": n}` or `{"frames": n}` |
+| OutputBackend | `"alsa"`, `"oss"`, `"coreaudio"`, `"wasapi"`, `"asio"`, `"stdout"`, or `{"external": {"provider": "…"}}` for an output of the application that embeds the player |
+
+`follows_server` true: the player applies the level of `neutral_volume` on its device scale, mutes on gain 0 and goes
+to unity when the music server holds the level fixed.
+
+**OutputDevice**: `format` DeviceFormat; `access` DeviceAccess?; `volume` VolumeControl; `delay_us` u32?, from writing a
+sample to its presentation at the DAC.
+
+**DeviceFormat**, tagged by `format`: `pcm` with `sample_rate_hz` u32, `sample` DeviceSample, `device_rate_hz` u32?
+(the hardware rate, when the system converts); `dsd` with `transport` DsdTransport, `bit_rate_hz` u32.
+
+**DeviceVolume**, tagged by `unit`: `decibels` with `left_centi_db` i32?, `right_centi_db` i32? (hundredths of a dB,
+null is minus infinity), `muted` bool; `steps` with `left`, `right`, `minimum`, `maximum` i32 (steps within the
+range), `muted` bool.
+
+**LogLine**: `sequence` u64 (nonzero, one more than the previous line of the player process); `player_jiffies` u32;
+`level` LogLevel; `component` string (1 to 32 bytes); `message` string (1 to 512 bytes); no control characters.
+
+## Enumerations
+
+| Enum | Values |
+|---|---|
+| RejectCode | see [Errors](#errors) |
+| ErrorCode | `stale_command`, `invalid_state`, `unsupported_format`, `device_open_failed`, `device_io`, `buffer_overflow` |
+| PlaybackState | `idle`, `buffering`, `playing`, `paused`, `scheduled`, `skipping`, `draining`, `ended`, `failed` |
+| ControlPhase | `applied`, `completed`, `superseded`, `rejected` |
+| PositionQuality | `unavailable`, `estimated`, `measured` |
+| LogLevel | `warn`, `info`, `debug`, `trace` |
+| PcmSampleType | `signed_integer`, `float` |
+| Endianness | `little`, `big` |
+| DsdPacking | `raw` |
+| DsdLayout | `interleaved` |
+| DsdBitOrder | `msb_first`, `lsb_first` |
+| DeviceSample | `s16_le`, `s16_be`, `s24_packed_le`, `s24_packed_be`, `s24_in32_le`, `s32_le`, `s32_be`, `f32_le` |
+| DsdWord | `u8`, `u16_le`, `u16_be`, `u32_le`, `u32_be` |
+| DsdTransport | `native8`, `native16`, `native32`, `dop` |
+| DeviceAccess | `shared`, `exclusive` |
+| VolumeControl | `software`, `hardware`, `fixed` |
+| OutputIo | `auto`, `read_write`, `memory_mapped` |
+
+## The stream
+
+An epoch is a continuous stretch of audio in one format. One epoch is open at a time:
+
+```
+server                                   player
+  prepare ────────────────────────────────►
+         ◄──────────────── prepared, credit   (or prepare_failed)
+  volume ─────────────────────────────────►
+         ◄──────────────────── volume_applied
+  start ──────────────────────────────────►
+  audio blocks, within the credit ════════►
+         ◄──────────── credit, playback_status …
+  end_of_stream ──────────────────────────►
+         ◄──────────── playback_status (ended)
+  stop | flush ───────────────────────────►
+         ◄────────────────── stopped | flushed
+  prepare (next epoch) ───────────────────►
+```
+
+- **Prepare.** The player opens its output in `format` and answers `prepared`, then a first `credit`: the bytes its
+  buffer takes. A format it did not declare, or an output that does not open, gets `prepare_failed`, which closes the
+  epoch.
+- **Audio.** After `prepared`, the server sends blocks on the audio connection, possibly before `start`. Each block
+  continues the epoch: `sequence` one more than the previous, from 0; `position` where the previous ended, from
+  `start_position`; data no larger than `max_audio_payload`.
+- **Credit.** `total_granted_bytes` counts audio data bytes, metadata excluded, since the start of the epoch. It never
+  goes back, nor below what the server has sent. The server never sends past it. The player raises it by the bytes
+  its output consumes.
+- **Start.** The player fills its output and plays. `start`, `pause`, `resume` and `volume` apply only to the prepared
+  current epoch.
+- **End.** `end_of_stream` travels on the control connection and may arrive before the last blocks; no block may
+  cross it. The player drains its output and reports `ended`.
+- **Close.** The server closes every epoch with `stop` (answered by `stopped` with the final position) or `flush`
+  (answered by `flushed`, the audio discarded). It sends the next `prepare` only after the answer, or after
+  `prepare_failed`. Messages of an older epoch are dropped by both sides.
+
+While an epoch is open, LuxPlayer sends `playback_status`, preceded by a `credit`, on every change of state and once
+per heartbeat interval when the position has moved; otherwise it sends `clock_status` at that interval.
+
+### Duration commands
+
+`pause_for`, `skip` and `resume_at` carry a `command_id`, one more than the previous in the session in LuxDSP. The
+player answers each with `control_result`: `applied` when installed, then `completed` (the pause is over, the
+deadline came, the skip finished) or `superseded` (replaced by a later command, `stop` or `flush`); or `rejected`
+at once with `stale_command` (an id not above the last one of the same epoch), `invalid_state` or `buffer_overflow`. LuxDSP keeps at most
+64 commands outstanding.
+
+### Volume
+
+Gains are Q16.16: 65 536 is unity. The neutral volume (0 to 100) places a level on a scale without units: the
+music server's in `volume`, the player's device in `device_volume_changed`. A player following the music server
+takes from the gains only 0, as mute, and otherwise sets its level from `neutral_volume`. With software volume the
+player scales the samples, linear in dB from −60 dB at 0 to 0 dB at 100. The server converts the neutral volume of
+`device_volume_changed` to the volume curve of the music server.
+
+## Errors
+
+| Situation | What happens |
+|---|---|
+| framing error: bad magic, unknown kind, length out of bounds, invalid JSON, unknown message, broken constraint, zero epoch or units, a connection closed inside a frame | the receiver closes the connection |
+| during the handshake | the server answers `reject`, then closes |
+| after the handshake: a message of the wrong direction or session, one that breaks the epoch state, any frame from the player on the audio connection | the server closes the session, without `reject` |
+| a message for an epoch or command no longer current | ignored |
+| a player failure | `error`; `fatal` true ends the session. A failed epoch also gets `playback_status` `failed`, and the player still answers its `stop` or `flush` |
+
+The `reject` codes of the handshake:
+
+| Code | Cause |
+|---|---|
+| `invalid_player_id` | `player_id` breaks its rule |
+| `duplicate_player_id` | the server still holds a session for this id |
+| `identity_collision` | the MAC derived from the id belongs to another id. The MAC, under which LuxDSP presents the player to LMS and Roon, is the first 6 bytes of SHA-256(`luxhpa-player-v1:` + id), multicast bit cleared, locally administered bit set |
+| `invalid_capabilities` | `capabilities` break their bounds |
+| `invalid_audio_token` | unknown session, or wrong or used token |
+| `handshake_timeout` | the first frame did not arrive in time |
+| `server_busy` | the server is at its limit of players, or cannot take the audio connection |
+| `protocol_violation` | any other invalid or unexpected first frame |
+| `protocol_version_mismatch` | see [Version](#version) |
+
+## Reconnection
+
+There is no resume. A session that ends takes its token, epochs and commands with it; the player connects again
+with a new `hello` and gets a new session. LuxPlayer retries after a pause that starts at 250 ms and doubles up to
+10 s, back to 250 ms once a session is ready. It gives up on a `reject`, except `duplicate_player_id`: after a
+connection breaks without closing, the server holds the old session until `timeout_ms` of silence, and LuxPlayer
+retries until it ends.

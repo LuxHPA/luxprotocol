@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="LuxHPA.Protocol/LuxHPA.Protocol.csproj" />
+  <Project Path="LuxHPA.Protocol.Tests/LuxHPA.Protocol.Tests.csproj" />
+</Solution>
