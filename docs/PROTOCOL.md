@@ -73,15 +73,19 @@ Every `epoch` is nonzero. The field tables below omit `session`.
 
 ## Handshake
 
-```
-player                                   server
-  control: hello ─────────────────────────►
-         ◄──────────────────────── welcome | reject
-  audio:   attach_audio ──────────────────►
-         ◄─────────────────── audio_attached | reject
-  control:
-         ◄──────────────────────── session_ready
-         ◄──────────────────────── server_volume
+```mermaid
+sequenceDiagram
+    participant P as player
+    participant S as server
+    Note over P,S: control connection
+    P->>S: hello
+    S->>P: welcome or reject
+    Note over P,S: audio connection
+    P->>S: attach_audio
+    S->>P: audio_attached or reject
+    Note over P,S: control connection
+    S->>P: session_ready
+    S->>P: server_volume
 ```
 
 1. The player sends `hello` first on the control connection.
@@ -424,20 +428,23 @@ range), `muted` bool.
 
 An epoch is a continuous stretch of audio in one format. One epoch is open at a time:
 
-```
-server                                   player
-  prepare ────────────────────────────────►
-         ◄──────────────── prepared, credit   (or prepare_failed)
-  volume ─────────────────────────────────►
-         ◄──────────────────── volume_applied
-  start ──────────────────────────────────►
-  audio blocks, within the credit ════════►
-         ◄──────────── credit, playback_status …
-  end_of_stream ──────────────────────────►
-         ◄──────────── playback_status (ended)
-  stop | flush ───────────────────────────►
-         ◄────────────────── stopped | flushed
-  prepare (next epoch) ───────────────────►
+```mermaid
+sequenceDiagram
+    participant S as server
+    participant P as player
+    Note over S,P: control connection, except the audio blocks
+    S->>P: prepare
+    P->>S: prepared, credit (or prepare_failed)
+    S->>P: volume
+    P->>S: volume_applied
+    S->>P: start
+    S-)P: audio blocks, within the credit
+    P->>S: credit, playback_status …
+    S->>P: end_of_stream
+    P->>S: playback_status (ended)
+    S->>P: stop or flush
+    P->>S: stopped or flushed
+    S->>P: prepare (next epoch)
 ```
 
 - **Prepare.** The player opens its output in `format` and answers `prepared`, then a first `credit`: the bytes its
