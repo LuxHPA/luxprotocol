@@ -62,6 +62,10 @@ holds `units` in the epoch format:
   per packet. Only the last block of the epoch may declare fewer units than its packets decode to: the player drops
   the rest, and no block follows it.
 
+Positions count every unit the blocks declare. For Opus they include the `codec_delay_units` of pre-skip at the start
+of the epoch: the player drops them but counts them as played, so `position`, `end_position` and the positions of the
+blocks stay on one scale, and the content starts at `start_position + latency_units + codec_delay_units`.
+
 ## Control JSON
 
 A control body is a JSON object whose `type` is the message id; the writer puts `type` first, the reader takes it
@@ -493,7 +497,8 @@ per heartbeat interval when the position has moved; otherwise it sends `clock_st
 player answers each with `control_result`: `applied` when installed, then `completed` (the pause is over, the
 deadline came, the skip finished) or `superseded` (replaced by a later command, `stop` or `flush`); or `rejected`
 at once with `stale_command` (an id not above the last one of the same epoch), `invalid_state` or `buffer_overflow`. LuxDSP keeps at most
-64 commands outstanding. For Opus, `skip` and `pause_for` act on frames at 48 kHz, and `advanced_units` counts them.
+64 commands outstanding. For Opus, `skip` and `pause_for` act on frames at 48 kHz, and the `advanced_units` of a
+`skip` counts frames at 48 kHz.
 
 ### Volume
 
