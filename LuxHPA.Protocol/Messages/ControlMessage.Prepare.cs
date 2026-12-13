@@ -32,8 +32,24 @@ public abstract partial record ControlMessage
         /// </summary>
         public required WireU64 Processing { get; init; }
 
+        /// <summary>
+        /// Units of the decoded PCM the decoder drops at the start of the epoch, its pre-skip; present exactly with an
+        /// <see cref="AudioFormat.Opus"/> format
+        /// </summary>
+        public uint? CodecDelayUnits { get; init; }
+
         /// <inheritdoc />
-        internal override TypeError? Validate() => RequireEpoch(this.Epoch) ?? this.Format.Validate();
+        internal override TypeError? Validate()
+        {
+            TypeError? error = RequireEpoch(this.Epoch) ?? this.Format.Validate();
+            if (error.HasValue)
+                return error;
+
+            if ((this.Format is AudioFormat.Opus) != this.CodecDelayUnits.HasValue)
+                return TypeError.InvalidFormat;
+
+            return null;
+        }
 
         /// <inheritdoc />
         internal override void Write(Utf8JsonWriter writer)
@@ -46,6 +62,7 @@ public abstract partial record ControlMessage
             writer.Field("start_position"u8, this.StartPosition);
             writer.Field("latency_units"u8, this.LatencyUnits);
             writer.Field("processing"u8, this.Processing);
+            writer.Field("codec_delay_units"u8, this.CodecDelayUnits);
             writer.WriteEndObject();
         }
     }

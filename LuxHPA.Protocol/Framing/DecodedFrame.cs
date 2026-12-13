@@ -63,8 +63,9 @@ public readonly struct DecodedFrame
     public AudioHeader AudioHeader { get; }
 
     /// <summary>
-    /// The audio data, exactly <see cref="AudioHeader.Units"/> in the epoch format, for an audio frame. It borrows the
-    /// receive buffer and stays valid until the next read of the <see cref="FrameReader"/>.
+    /// The audio data, for an audio frame: <see cref="AudioHeader.Units"/> in the epoch format, as
+    /// <see cref="Flow.FlowReceiver"/> checks. It borrows the receive buffer and stays valid until the next read of the
+    /// <see cref="FrameReader"/>.
     /// </summary>
     public ReadOnlySequence<byte> AudioData { get; }
 

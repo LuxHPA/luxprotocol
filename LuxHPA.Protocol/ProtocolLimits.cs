@@ -4,10 +4,11 @@ namespace LuxHPA.Protocol;
 /// Sizes and bounds of the LuxHPA wire contract
 /// </summary>
 /// <remarks>
-/// A player opens two TCP connections to the server: control and audio. Every frame starts with a header of
+/// A player opens two binary WebSocket connections to the server, at <see cref="PlayerPaths.Control"/> and
+/// <see cref="PlayerPaths.Audio"/>, whose messages form one byte stream each. Every frame starts with a header of
 /// <see cref="HeaderLength"/> bytes: the magic <c>LUXH</c>, the <see cref="FrameKind"/> and the body length, in
 /// big-endian. A control body is the JSON of a <see cref="Messages.ControlMessage"/>, at most
-/// <see cref="MaxControlBody"/> bytes; an audio body is an <see cref="Framing.AudioHeader"/> followed by the samples,
+/// <see cref="MaxControlBody"/> bytes; an audio body is an <see cref="Framing.AudioHeader"/> followed by the audio data,
 /// at most <see cref="MaxAudioBody"/> bytes.
 /// </remarks>
 public static class ProtocolLimits

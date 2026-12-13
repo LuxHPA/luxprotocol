@@ -1,5 +1,6 @@
 using LuxHPA.Protocol.Framing;
 using LuxHPA.Protocol.Messages;
+using System.Buffers;
 
 namespace LuxHPA.Protocol.Flow;
 
@@ -11,7 +12,9 @@ namespace LuxHPA.Protocol.Flow;
 /// <see cref="Admit"/> checks each block before it is stored and <see cref="Commit"/> applies it after;
 /// <see cref="Consume"/> returns the credit to grant as the output plays; <see cref="End"/> installs the end-of-stream
 /// barrier, which may arrive before the last blocks since it travels on the control connection. A rejected block
-/// leaves the state unchanged.
+/// leaves the state unchanged. The data of a PCM or DSD block holds exactly its units; the data of an Opus block is a
+/// valid sequence of packets that decodes to its units, or to more only in the last block of the epoch, after which
+/// no block is admitted and the end of stream lands on the point it reached. The credit counts the bytes on the wire.
 /// </remarks>
 public sealed class FlowReceiver
 {
@@ -28,7 +31,7 @@ public sealed class FlowReceiver
     private readonly ulong _epoch;
 
     /// <summary>
-    /// The format of the epoch, which sizes the data of each block
+    /// The format of the epoch, which sizes or structures the data of each block
     /// </summary>
     private readonly AudioFormat _format;
 
@@ -66,6 +69,12 @@ public sealed class FlowReceiver
     /// The end of stream, once announced
     /// </summary>
     private EndBarrier? _pendingEnd;
+
+    /// <summary>
+    /// Whether an Opus block that decodes to more units than it declares has been committed: it is the last of the
+    /// epoch
+    /// </summary>
+    private bool _lastCommitted;
 
     #endregion
 
@@ -127,10 +136,10 @@ public sealed class FlowReceiver
 
     /// <summary>Checks a complete block without changing the state; only <see cref="Commit"/> applies it</summary>
     /// <param name="header">The metadata of the block</param>
-    /// <param name="dataLength">The bytes of audio data of the block</param>
+    /// <param name="data">The audio data of the block</param>
     /// <param name="admission">The admission to commit, when the result is <see langword="null"/></param>
     /// <returns><see langword="null"/>, or why the block is refused</returns>
-    public FlowError? Admit(in AudioHeader header, int dataLength, out Admission admission)
+    public FlowError? Admit(in AudioHeader header, ReadOnlySequence<byte> data, out Admission admission)
     {
         admission = default;
         if (this.IsFinished)
@@ -148,23 +157,39 @@ public sealed class FlowReceiver
         if (header.Position.Value != this._nextPosition)
             return FlowError.WrongPosition;
 
-        if (header.Units == 0 || dataLength > this._maxAudioPayload)
+        if (this._lastCommitted)
+            return FlowError.BeyondEnd;
+
+        if (header.Units == 0 || data.Length > this._maxAudioPayload)
             return FlowError.InvalidPayload;
 
-        TypeError? lengthError = this._format.DataLengthForUnits(header.Units, out long expected);
-        if (lengthError == TypeError.InvalidAlignment)
-            return FlowError.InvalidPayload;
+        bool last = false;
+        if (this._format is AudioFormat.Opus)
+        {
+            if (!AudioFormat.Opus.TryCountUnits(data, out uint decoded) || decoded < header.Units)
+                return FlowError.InvalidPayload;
 
-        if (lengthError.HasValue)
-            return FlowError.InvalidFormat;
+            last = decoded > header.Units;
+        }
+        else
+        {
+            TypeError? lengthError = this._format.DataLengthForUnits(header.Units, out long expected);
+            if (lengthError == TypeError.InvalidAlignment)
+                return FlowError.InvalidPayload;
 
-        if (expected != dataLength)
-            return FlowError.InvalidPayload;
+            if (lengthError.HasValue)
+                return FlowError.InvalidFormat;
 
-        if (this._totalReceived > ulong.MaxValue - (ulong)dataLength)
+            if (expected != data.Length)
+                return FlowError.InvalidPayload;
+        }
+
+        ulong dataLength = (ulong)data.Length;
+
+        if (this._totalReceived > ulong.MaxValue - dataLength)
             return FlowError.Overflow;
 
-        if (this._totalReceived + (ulong)dataLength > this._totalGranted)
+        if (this._totalReceived + dataLength > this._totalGranted)
             return FlowError.CreditExceeded;
 
         if (this._nextSequence == ulong.MaxValue || this._nextPosition > ulong.MaxValue - header.Units)
@@ -175,8 +200,11 @@ public sealed class FlowReceiver
         if (this._pendingEnd.HasValue && !this._pendingEnd.Value.Admits(sequenceAfter, positionAfter))
             return FlowError.BeyondEnd;
 
+        if (last && this._pendingEnd.HasValue && this._pendingEnd != new EndBarrier(sequenceAfter, positionAfter))
+            return FlowError.InvalidPayload;
+
         admission = new Admission(this._session, this._epoch, this._totalReceived, this._nextSequence,
-            this._nextPosition, (ulong)dataLength, header.Units);
+            this._nextPosition, dataLength, header.Units, last);
         return null;
     }
 
@@ -211,9 +239,13 @@ public sealed class FlowReceiver
         if (this._pendingEnd.HasValue && !this._pendingEnd.Value.Admits(sequence, position))
             return FlowError.BeyondEnd;
 
+        if (admission.Last && this._pendingEnd.HasValue && this._pendingEnd != new EndBarrier(sequence, position))
+            return FlowError.InvalidPayload;
+
         this._totalReceived = received;
         this._nextSequence = sequence;
         this._nextPosition = position;
+        this._lastCommitted = admission.Last;
         if (this._pendingEnd == new EndBarrier(sequence, position))
             this.IsFinished = true;
 
@@ -266,6 +298,9 @@ public sealed class FlowReceiver
             return FlowError.WrongPosition;
 
         if ((barrier.Sequence == this._nextSequence) != (barrier.Position == this._nextPosition))
+            return FlowError.ConflictingEnd;
+
+        if (this._lastCommitted && barrier != new EndBarrier(this._nextSequence, this._nextPosition))
             return FlowError.ConflictingEnd;
 
         this._pendingEnd = barrier;
@@ -333,8 +368,9 @@ public readonly record struct Admission
     /// <param name="position">The position of the block</param>
     /// <param name="dataLength">The bytes of audio data of the block</param>
     /// <param name="units">The units of the block</param>
+    /// <param name="last">Whether the block is an Opus block that decodes to more units than it declares</param>
     internal Admission(SessionId session, ulong epoch, ulong priorReceived, ulong sequence, ulong position,
-        ulong dataLength, ulong units)
+        ulong dataLength, ulong units, bool last)
     {
         this.Session = session;
         this.Epoch = epoch;
@@ -343,6 +379,7 @@ public readonly record struct Admission
         this.Position = position;
         this.DataLength = dataLength;
         this.Units = units;
+        this.Last = last;
     }
 
     #endregion
@@ -369,6 +406,9 @@ public readonly record struct Admission
 
     /// <summary>The units of the block</summary>
     internal ulong Units { get; }
+
+    /// <summary>Whether the block is an Opus block that decodes to more units than it declares: the last of the epoch</summary>
+    internal bool Last { get; }
 
     #endregion
 }

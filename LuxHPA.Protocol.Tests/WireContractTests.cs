@@ -208,7 +208,6 @@ public sealed class WireContractTests
         {
             Session = Session(0xab),
             AudioToken = Token(0xcd),
-            AudioPort = 8792,
             HeartbeatIntervalMs = 2_000,
             TimeoutMs = 10_000,
             ProtocolVersion = ProtocolVersion.Current,
@@ -242,7 +241,6 @@ public sealed class WireContractTests
         {
             Session = Session(1),
             AudioToken = Token(2),
-            AudioPort = 8792,
             HeartbeatIntervalMs = 2_000,
             TimeoutMs = 10_000,
             ProtocolVersion = 7,
@@ -252,6 +250,122 @@ public sealed class WireContractTests
         Assert.Equal<ControlMessage>(welcome, DecodeControl(Encoding.UTF8.GetBytes(welcomeJson)));
         Assert.Equal(ProtocolError.InvalidControl,
             DecodeControlError(Encoding.UTF8.GetBytes(welcomeJson.Replace(",\"protocol_version\":7", string.Empty))));
+        Assert.DoesNotContain("audio_port", welcomeJson);
+        Assert.Equal(ProtocolError.InvalidControl,
+            DecodeControlError(Encoding.UTF8.GetBytes(welcomeJson.Replace(",\"protocol_version\":7", ",\"audio_port\":8792,\"protocol_version\":7"))));
+    }
+
+    /// <summary>
+    /// The protocol is version 2, and the two connections of a player have fixed paths on the HTTP port
+    /// </summary>
+    [Fact]
+    public void VersionTwoNamesThePlayerPaths()
+    {
+        Assert.Equal(2u, ProtocolVersion.Current);
+        Assert.Equal("/player/control", PlayerPaths.Control);
+        Assert.Equal("/player/audio", PlayerPaths.Audio);
+    }
+
+    /// <summary>
+    /// Opus travels with its tag at 48 kHz in two channels, and <c>prepare</c> carries the codec delay exactly with Opus
+    /// </summary>
+    [Fact]
+    public void OpusFormatAndCodecDelayTravelInPrepare()
+    {
+        Assert.Null(Opus().Validate());
+        Assert.Equal(TypeError.InvalidFormat, (Opus() with { SampleRateHz = 44_100 }).Validate());
+        Assert.Equal(TypeError.InvalidFormat, (Opus() with { Channels = 1 }).Validate());
+        Assert.Equal(TypeError.InvalidFormat, Opus().DataLengthForUnits(960, out _));
+
+        ControlMessage.Prepare opus = new ControlMessage.Prepare
+        {
+            Session = Session(1),
+            Epoch = 2,
+            Format = Opus(),
+            StartPosition = 0,
+            LatencyUnits = 0,
+            Processing = 5,
+            CodecDelayUnits = 312,
+        };
+        string json = Encoding.UTF8.GetString(Encode(opus).AsSpan(ProtocolLimits.HeaderLength));
+        Assert.Contains("\"format\":{\"format\":\"opus\",\"sample_rate_hz\":48000,\"channels\":2}", json);
+        Assert.EndsWith(",\"processing\":\"5\",\"codec_delay_units\":312}", json);
+        Assert.Equal<ControlMessage>(opus, DecodeControl(Encoding.UTF8.GetBytes(json)));
+        Assert.Equal(ProtocolError.InvalidMessage, DecodeControlError(Encoding.UTF8.GetBytes(json.Replace("312", "null"))));
+        Assert.Equal(ProtocolError.InvalidMessage, DecodeControlError(Encoding.UTF8.GetBytes(json.Replace("48000", "44100"))));
+        Assert.Equal(ProtocolError.InvalidControl, DecodeControlError(Encoding.UTF8.GetBytes(json.Replace("\"channels\":2}", "\"channels\":2,\"bitrate_kbps\":192}"))));
+        Assert.Equal(TypeError.InvalidFormat, (opus with { CodecDelayUnits = null }).Validate());
+
+        ControlMessage.Prepare pcm = opus with { Format = Pcm32(), CodecDelayUnits = null };
+        string pcmJson = Encoding.UTF8.GetString(Encode(pcm).AsSpan(ProtocolLimits.HeaderLength));
+        Assert.EndsWith(",\"codec_delay_units\":null}", pcmJson);
+        Assert.Equal<ControlMessage>(pcm, DecodeControl(Encoding.UTF8.GetBytes(pcmJson)));
+        Assert.Equal<ControlMessage>(pcm, DecodeControl(Encoding.UTF8.GetBytes(pcmJson.Replace(",\"codec_delay_units\":null", string.Empty))));
+        Assert.Equal(ProtocolError.InvalidMessage, DecodeControlError(Encoding.UTF8.GetBytes(pcmJson.Replace("null}", "0}"))));
+    }
+
+    /// <summary>
+    /// The units of an Opus packet follow its TOC: the frame duration of the configuration times the frame count of
+    /// the code, up to 120 ms
+    /// </summary>
+    [Fact]
+    public void OpusPacketUnitsFollowTheToc()
+    {
+        // SILK 10, 20, 40, 60 ms
+        Assert.Equal(480u, AudioFormat.Opus.PacketUnits([0x00]));
+        Assert.Equal(960u, AudioFormat.Opus.PacketUnits([0x08]));
+        Assert.Equal(1920u, AudioFormat.Opus.PacketUnits([0x10]));
+        Assert.Equal(2880u, AudioFormat.Opus.PacketUnits([0x18]));
+        Assert.Equal(2880u, AudioFormat.Opus.PacketUnits([0x58]));
+        // Hybrid 10, 20 ms
+        Assert.Equal(480u, AudioFormat.Opus.PacketUnits([0x60]));
+        Assert.Equal(960u, AudioFormat.Opus.PacketUnits([0x68]));
+        Assert.Equal(960u, AudioFormat.Opus.PacketUnits([0x78]));
+        // CELT 2.5, 5, 10, 20 ms
+        Assert.Equal(120u, AudioFormat.Opus.PacketUnits([0x80]));
+        Assert.Equal(240u, AudioFormat.Opus.PacketUnits([0x88]));
+        Assert.Equal(480u, AudioFormat.Opus.PacketUnits([0x90]));
+        Assert.Equal(960u, AudioFormat.Opus.PacketUnits([0xF8]));
+
+        // Codes 1 and 2 hold two frames, code 3 the count of its second byte
+        Assert.Equal(1920u, AudioFormat.Opus.PacketUnits([0xF9, 0xAA]));
+        Assert.Equal(1920u, AudioFormat.Opus.PacketUnits([0xFA]));
+        Assert.Equal(5760u, AudioFormat.Opus.PacketUnits([0xFB, 0x06]));
+        Assert.Equal(5760u, AudioFormat.Opus.PacketUnits([0xFB, 0xC6]));
+        Assert.Equal(5760u, AudioFormat.Opus.PacketUnits([0x1B, 0x02]));
+        Assert.Equal(120u * 48, AudioFormat.Opus.PacketUnits([0x83, 0x30]));
+
+        Assert.Equal(0u, AudioFormat.Opus.PacketUnits([]));
+        Assert.Equal(0u, AudioFormat.Opus.PacketUnits([0xFB]));
+        Assert.Equal(0u, AudioFormat.Opus.PacketUnits([0xFB, 0x00]));
+        Assert.Equal(0u, AudioFormat.Opus.PacketUnits([0xFB, 0x07]));
+        Assert.Equal(0u, AudioFormat.Opus.PacketUnits([0x1B, 0x03]));
+        Assert.Equal(0u, AudioFormat.Opus.PacketUnits([0x83, 0x31]));
+    }
+
+    /// <summary>
+    /// The data of an Opus block is a sequence of length-prefixed packets whose lengths add up, at least one, none
+    /// empty and each with a valid TOC, however its bytes are split
+    /// </summary>
+    [Fact]
+    public void OpusDataIsCheckedStructurally()
+    {
+        byte[] data = OpusData([0xF8, 0x01, 0x02], [0x08], [0xFB, 0x03, 0x05, 0x06]);
+        for (int split = 0; split <= data.Length; split++)
+        {
+            Assert.True(AudioFormat.Opus.TryCountUnits(SplitAt(data, split), out uint units));
+            Assert.Equal(960u + 960u + 2880u, units);
+        }
+
+        Assert.False(AudioFormat.Opus.TryCountUnits(ReadOnlySequence<byte>.Empty, out _));
+        Assert.False(AudioFormat.Opus.TryCountUnits(new ReadOnlySequence<byte>(data.AsMemory(0, data.Length - 1)), out _));
+        Assert.False(AudioFormat.Opus.TryCountUnits(new ReadOnlySequence<byte>(data.AsMemory(0, 6)), out _));
+        Assert.False(AudioFormat.Opus.TryCountUnits(new ReadOnlySequence<byte>(new byte[] { 0x00, 0x00 }), out _));
+        Assert.False(AudioFormat.Opus.TryCountUnits(new ReadOnlySequence<byte>(OpusData([0xF8], [])), out _));
+        Assert.False(AudioFormat.Opus.TryCountUnits(new ReadOnlySequence<byte>(OpusData([0xFB])), out _));
+        Assert.False(AudioFormat.Opus.TryCountUnits(new ReadOnlySequence<byte>(OpusData([0xF8], [0xFB, 0x00, 0x01])), out _));
+        Assert.True(AudioFormat.Opus.TryCountUnits(new ReadOnlySequence<byte>(OpusData([0x80])), out uint single));
+        Assert.Equal(120u, single);
     }
 
     /// <summary>
@@ -493,8 +607,8 @@ public sealed class WireContractTests
         Assert.Equal((long)uint.MaxValue * 8, length);
 
         Assert.Null(FlowReceiver.Create(Session(9), 1, Dsd(), 1024, 4, 0, out FlowReceiver? dsdFlow));
-        Assert.Equal(FlowError.InvalidPayload, dsdFlow!.Admit(new AudioHeader(Session(9), 1, 0, 0, 7), 2, out _));
-        Assert.Null(dsdFlow.Admit(new AudioHeader(Session(9), 1, 0, 0, 8), 2, out _));
+        Assert.Equal(FlowError.InvalidPayload, dsdFlow!.Admit(new AudioHeader(Session(9), 1, 0, 0, 7), Data(2), out _));
+        Assert.Null(dsdFlow.Admit(new AudioHeader(Session(9), 1, 0, 0, 8), Data(2), out _));
     }
 
     /// <summary>
@@ -506,20 +620,20 @@ public sealed class WireContractTests
         SessionId s = Session(3);
         Assert.Null(FlowReceiver.Create(s, 1, Pcm32(), 1024, 8, 0, out FlowReceiver? flow));
         AudioHeader first = new AudioHeader(s, 1, 0, 0, 1);
-        Assert.Equal(FlowError.InvalidPayload, flow!.Admit(first, 4, out _));
-        Assert.Equal(FlowError.InvalidPayload, flow.Admit(new AudioHeader(s, 1, 0, 0, 0), 0, out _));
-        Assert.Null(flow.Admit(first, 8, out _));
+        Assert.Equal(FlowError.InvalidPayload, flow!.Admit(first, Data(4), out _));
+        Assert.Equal(FlowError.InvalidPayload, flow.Admit(new AudioHeader(s, 1, 0, 0, 0), Data(0), out _));
+        Assert.Null(flow.Admit(first, Data(8), out _));
         AudioHeader wrong = new AudioHeader(s, 1, 1, 1, 1);
-        Assert.Equal(FlowError.WrongSequence, flow.Admit(wrong, 8, out _));
-        Assert.Null(flow.Admit(first, 8, out Admission admission));
+        Assert.Equal(FlowError.WrongSequence, flow.Admit(wrong, Data(8), out _));
+        Assert.Null(flow.Admit(first, Data(8), out Admission admission));
         Assert.Null(flow.Commit(admission));
-        Assert.Equal(FlowError.CreditExceeded, flow.Admit(wrong, 8, out _));
+        Assert.Equal(FlowError.CreditExceeded, flow.Admit(wrong, Data(8), out _));
         Assert.Null(flow.Consume(7, out CreditUpdate update));
         Assert.Equal(new CreditUpdate(15, 7), update);
         Assert.Equal(FlowError.ConsumeExceeded, flow.Consume(2, out _));
         Assert.Null(flow.Consume(1, out update));
         Assert.Equal(new CreditUpdate(16, 8), update);
-        Assert.Null(flow.Admit(new AudioHeader(s, 1, 1, 1, 1), 8, out admission));
+        Assert.Null(flow.Admit(new AudioHeader(s, 1, 1, 1, 1), Data(8), out admission));
         Assert.Null(flow.Commit(admission));
         Assert.Null(flow.Consume(8, out update));
         Assert.Equal(new CreditUpdate(24, 16), update);
@@ -533,20 +647,20 @@ public sealed class WireContractTests
     {
         SessionId s = Session(4);
         Assert.Null(FlowReceiver.Create(s, 9, Pcm32(), 1024, 16, 100, out FlowReceiver? flow));
-        Assert.Null(flow!.Admit(new AudioHeader(s, 9, 0, 100, 1), 8, out Admission admission));
+        Assert.Null(flow!.Admit(new AudioHeader(s, 9, 0, 100, 1), Data(8), out Admission admission));
         Assert.Null(flow.End(2, 102));
         Assert.False(flow.IsFinished);
         Assert.Null(flow.Commit(admission));
-        Assert.Null(flow.Admit(new AudioHeader(s, 9, 1, 101, 1), 8, out admission));
+        Assert.Null(flow.Admit(new AudioHeader(s, 9, 1, 101, 1), Data(8), out admission));
         Assert.Null(flow.End(2, 102));
         Assert.False(flow.IsFinished);
         Assert.Null(flow.Commit(admission));
         Assert.True(flow.IsFinished);
-        Assert.Equal(FlowError.AlreadyFinished, flow.Admit(new AudioHeader(s, 9, 2, 102, 1), 8, out _));
+        Assert.Equal(FlowError.AlreadyFinished, flow.Admit(new AudioHeader(s, 9, 2, 102, 1), Data(8), out _));
 
         s = Session(5);
         Assert.Null(FlowReceiver.Create(s, 1, Pcm32(), 1024, 16, 0, out flow));
-        Assert.Null(flow!.Admit(new AudioHeader(s, 1, 0, 0, 1), 8, out admission));
+        Assert.Null(flow!.Admit(new AudioHeader(s, 1, 0, 0, 1), Data(8), out admission));
         Assert.Null(flow.End(1, 1));
         Assert.False(flow.IsFinished);
         Assert.Null(flow.Commit(admission));
@@ -562,11 +676,11 @@ public sealed class WireContractTests
         SessionId s = Session(7);
         Assert.Null(FlowReceiver.Create(s, 1, Pcm32(), 1024, 16, 0, out FlowReceiver? flow));
         AudioHeader first = new AudioHeader(s, 1, 0, 0, 1);
-        Assert.Null(flow!.Admit(first, 8, out Admission firstAdmission));
-        Assert.Null(flow.Admit(first, 8, out Admission duplicateAdmission));
+        Assert.Null(flow!.Admit(first, Data(8), out Admission firstAdmission));
+        Assert.Null(flow.Admit(first, Data(8), out Admission duplicateAdmission));
         Assert.Null(flow.Commit(firstAdmission));
         Assert.Equal(FlowError.StaleAdmission, flow.Commit(duplicateAdmission));
-        Assert.Null(flow.Admit(new AudioHeader(s, 1, 1, 1, 1), 8, out _));
+        Assert.Null(flow.Admit(new AudioHeader(s, 1, 1, 1, 1), Data(8), out _));
     }
 
     /// <summary>
@@ -578,12 +692,12 @@ public sealed class WireContractTests
         SessionId s = Session(6);
         Assert.Null(FlowReceiver.Create(s, 1, Pcm32(), 1024, ulong.MaxValue, ulong.MaxValue - 1, out FlowReceiver? flow));
         Assert.Equal(FlowError.ConflictingEnd, flow!.End(1, ulong.MaxValue - 1));
-        Assert.Equal(FlowError.StaleEpoch, flow.Admit(new AudioHeader(s, 2, 0, ulong.MaxValue - 1, 1), 8, out _));
-        Assert.Null(flow.Admit(new AudioHeader(s, 1, 0, ulong.MaxValue - 1, 1), 8, out _));
+        Assert.Equal(FlowError.StaleEpoch, flow.Admit(new AudioHeader(s, 2, 0, ulong.MaxValue - 1, 1), Data(8), out _));
+        Assert.Null(flow.Admit(new AudioHeader(s, 1, 0, ulong.MaxValue - 1, 1), Data(8), out _));
         Assert.Equal(FlowError.ConsumeExceeded, flow.Consume(ulong.MaxValue, out _));
         Assert.Null(FlowReceiver.Create(s, 1, Pcm32(), 1024, ulong.MaxValue, ulong.MaxValue, out FlowReceiver? positionOverflow));
         Assert.Equal(FlowError.Overflow,
-            positionOverflow!.Admit(new AudioHeader(s, 1, 0, ulong.MaxValue, 1), 8, out _));
+            positionOverflow!.Admit(new AudioHeader(s, 1, 0, ulong.MaxValue, 1), Data(8), out _));
         Assert.Equal(FlowError.InvalidEpoch, FlowReceiver.Create(s, 0, Pcm32(), 1024, 1, 0, out _));
     }
 
@@ -889,6 +1003,39 @@ public sealed class WireContractTests
             SampleRateHz = 48_000,
             Channels = 2,
         };
+    }
+
+    /// <summary>
+    /// The Opus format at 48 kHz in two channels
+    /// </summary>
+    /// <returns>The format</returns>
+    internal static AudioFormat.Opus Opus()
+    {
+        return new AudioFormat.Opus { SampleRateHz = 48_000, Channels = 2 };
+    }
+
+    /// <summary>The data of an Opus block: each packet after its length as a big-endian <c>u16</c></summary>
+    /// <param name="packets">The packets</param>
+    /// <returns>The data</returns>
+    internal static byte[] OpusData(params byte[][] packets)
+    {
+        ArrayBufferWriter<byte> data = new ArrayBufferWriter<byte>();
+        foreach (byte[] packet in packets)
+        {
+            BinaryPrimitives.WriteUInt16BigEndian(data.GetSpan(2), (ushort)packet.Length);
+            data.Advance(2);
+            data.Write(packet);
+        }
+
+        return data.WrittenSpan.ToArray();
+    }
+
+    /// <summary>Audio data of <paramref name="length"/> zero bytes</summary>
+    /// <param name="length">The bytes</param>
+    /// <returns>The data</returns>
+    internal static ReadOnlySequence<byte> Data(int length)
+    {
+        return new ReadOnlySequence<byte>(new byte[length]);
     }
 
     /// <summary>The complete frame of a control message</summary>

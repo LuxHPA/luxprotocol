@@ -17,8 +17,9 @@ public enum FlowError
     InvalidFormat,
 
     /// <summary>
-    /// The block has no units, exceeds the negotiated payload limit or does not hold exactly its units in the epoch
-    /// format
+    /// The block has no units or exceeds the negotiated payload limit; its PCM or DSD data does not hold exactly its
+    /// units; its Opus data is not a valid sequence of packets, decodes to fewer units than it declares, or to more
+    /// while the end of stream lies past it
     /// </summary>
     InvalidPayload,
 
@@ -40,10 +41,13 @@ public enum FlowError
     /// <summary>The epoch has already reached its end of stream</summary>
     AlreadyFinished,
 
-    /// <summary>The block would cross the end-of-stream barrier</summary>
+    /// <summary>The block would cross the end-of-stream barrier, or follows the last Opus block of the epoch</summary>
     BeyondEnd,
 
-    /// <summary>The end of stream differs from the one announced before, or reaches only one of sequence and position</summary>
+    /// <summary>
+    /// The end of stream differs from the one announced before, reaches only one of sequence and position, or lies past
+    /// the last Opus block of the epoch
+    /// </summary>
     ConflictingEnd,
 
     /// <summary>The admission was made against a state that has changed since</summary>

@@ -20,10 +20,13 @@ public enum TypeError
     /// <summary>A zero epoch</summary>
     InvalidEpoch,
 
-    /// <summary>An audio or device format out of its bounds</summary>
+    /// <summary>
+    /// An audio or device format out of its bounds, or a <see cref="ControlMessage.Prepare"/> whose codec delay is
+    /// present without an Opus format or absent with one
+    /// </summary>
     InvalidFormat,
 
-    /// <summary>A <see cref="ControlMessage.Welcome"/> with a zero port or a timeout not above the heartbeat interval</summary>
+    /// <summary>A <see cref="ControlMessage.Welcome"/> with a zero heartbeat interval or a timeout not above it</summary>
     InvalidHandshake,
 
     /// <summary>A log request, line or batch out of its bounds</summary>
@@ -58,7 +61,7 @@ public static class TypeErrorExtensions
         TypeError.InvalidCommand => "control command id or result is invalid",
         TypeError.InvalidEpoch => "stream epoch must be nonzero",
         TypeError.InvalidFormat => "audio format is invalid or unsupported",
-        TypeError.InvalidHandshake => "handshake timing or port is invalid",
+        TypeError.InvalidHandshake => "handshake timing is invalid",
         TypeError.InvalidLog => "log request, line, or batch is invalid",
         TypeError.InvalidPlayerId => "player id is invalid",
         TypeError.InvalidPlayerInfo => "player information is out of bounds",

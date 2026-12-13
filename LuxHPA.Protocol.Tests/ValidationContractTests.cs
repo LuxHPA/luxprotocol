@@ -114,7 +114,7 @@ public sealed class ValidationContractTests
         SessionId session = WireContractTests.Session(3);
         Assert.Null(FlowReceiver.Create(session, 1, WireContractTests.Pcm32(), 1024, 64, 10, out FlowReceiver? flow));
         Assert.NotNull(flow);
-        Assert.Null(flow.Admit(new AudioHeader(session, 1, 0, 10, 1), 8, out Admission admission));
+        Assert.Null(flow.Admit(new AudioHeader(session, 1, 0, 10, 1), WireContractTests.Data(8), out Admission admission));
         Assert.Null(flow.Commit(admission));
 
         Assert.Equal(FlowError.WrongSequence, flow.End(0, 20));
@@ -126,15 +126,15 @@ public sealed class ValidationContractTests
         Assert.Null(flow.End(3, 13));
         Assert.False(flow.IsFinished);
 
-        Assert.Equal(FlowError.BeyondEnd, flow.Admit(new AudioHeader(session, 1, 1, 11, 2), 16, out _));
-        Assert.Null(flow.Admit(new AudioHeader(session, 1, 1, 11, 1), 8, out admission));
+        Assert.Equal(FlowError.BeyondEnd, flow.Admit(new AudioHeader(session, 1, 1, 11, 2), WireContractTests.Data(16), out _));
+        Assert.Null(flow.Admit(new AudioHeader(session, 1, 1, 11, 1), WireContractTests.Data(8), out admission));
         Assert.Null(flow.Commit(admission));
-        Assert.Null(flow.Admit(new AudioHeader(session, 1, 2, 12, 1), 8, out admission));
+        Assert.Null(flow.Admit(new AudioHeader(session, 1, 2, 12, 1), WireContractTests.Data(8), out admission));
         Assert.Null(flow.Commit(admission));
         Assert.True(flow.IsFinished);
         Assert.Equal(FlowError.AlreadyFinished, flow.End(3, 13));
         Assert.Equal(FlowError.AlreadyFinished, flow.Commit(admission));
-        Assert.Equal(FlowError.AlreadyFinished, flow.Admit(new AudioHeader(session, 1, 3, 13, 1), 8, out _));
+        Assert.Equal(FlowError.AlreadyFinished, flow.Admit(new AudioHeader(session, 1, 3, 13, 1), WireContractTests.Data(8), out _));
 
         Assert.Null(FlowReceiver.Create(session, 1, WireContractTests.Pcm32(), 1024, 64, 0, out FlowReceiver? immediate));
         Assert.NotNull(immediate);
@@ -143,10 +143,10 @@ public sealed class ValidationContractTests
 
         Assert.Null(FlowReceiver.Create(session, 1, WireContractTests.Pcm32(), 1024, 64, 0, out FlowReceiver? late));
         Assert.NotNull(late);
-        Assert.Null(late.Admit(new AudioHeader(session, 1, 0, 0, 2), 16, out admission));
+        Assert.Null(late.Admit(new AudioHeader(session, 1, 0, 0, 2), WireContractTests.Data(16), out admission));
         Assert.Null(late.End(1, 1));
         Assert.Equal(FlowError.BeyondEnd, late.Commit(admission));
-        Assert.Null(late.Admit(new AudioHeader(session, 1, 0, 0, 1), 8, out admission));
+        Assert.Null(late.Admit(new AudioHeader(session, 1, 0, 0, 1), WireContractTests.Data(8), out admission));
         Assert.Null(late.Commit(admission));
         Assert.True(late.IsFinished);
     }
@@ -161,16 +161,81 @@ public sealed class ValidationContractTests
         Assert.Null(FlowReceiver.Create(session, 1, WireContractTests.Pcm32(), 16, 24, 0, out FlowReceiver? flow));
         Assert.NotNull(flow);
 
-        Assert.Equal(FlowError.WrongSession, flow.Admit(new AudioHeader(WireContractTests.Session(5), 1, 0, 0, 1), 8, out _));
-        Assert.Equal(FlowError.WrongPosition, flow.Admit(new AudioHeader(session, 1, 0, 1, 1), 8, out _));
-        Assert.Equal(FlowError.InvalidPayload, flow.Admit(new AudioHeader(session, 1, 0, 0, 3), 24, out _));
-        Assert.Equal(FlowError.InvalidPayload, flow.Admit(new AudioHeader(session, 1, 0, 0, 2), 12, out _));
-        Assert.Null(flow.Admit(new AudioHeader(session, 1, 0, 0, 2), 16, out Admission admission));
+        Assert.Equal(FlowError.WrongSession, flow.Admit(new AudioHeader(WireContractTests.Session(5), 1, 0, 0, 1), WireContractTests.Data(8), out _));
+        Assert.Equal(FlowError.WrongPosition, flow.Admit(new AudioHeader(session, 1, 0, 1, 1), WireContractTests.Data(8), out _));
+        Assert.Equal(FlowError.InvalidPayload, flow.Admit(new AudioHeader(session, 1, 0, 0, 3), WireContractTests.Data(24), out _));
+        Assert.Equal(FlowError.InvalidPayload, flow.Admit(new AudioHeader(session, 1, 0, 0, 2), WireContractTests.Data(12), out _));
+        Assert.Null(flow.Admit(new AudioHeader(session, 1, 0, 0, 2), WireContractTests.Data(16), out Admission admission));
         Assert.Null(flow.Commit(admission));
-        Assert.Equal(FlowError.CreditExceeded, flow.Admit(new AudioHeader(session, 1, 1, 2, 2), 16, out _));
-        Assert.Null(flow.Admit(new AudioHeader(session, 1, 1, 2, 1), 8, out admission));
+        Assert.Equal(FlowError.CreditExceeded, flow.Admit(new AudioHeader(session, 1, 1, 2, 2), WireContractTests.Data(16), out _));
+        Assert.Null(flow.Admit(new AudioHeader(session, 1, 1, 2, 1), WireContractTests.Data(8), out admission));
         Assert.Null(flow.Commit(admission));
         Assert.Equal(FlowError.StaleAdmission, flow.Commit(admission));
+    }
+
+    /// <summary>
+    /// An Opus block is admitted for the structure of its packets and the units they decode to, with credit in bytes on
+    /// the wire; it declares fewer units only as the last block, after which no block is admitted and the end of
+    /// stream lands where it ended, whichever arrives first
+    /// </summary>
+    [Fact]
+    public void OpusFlowChecksPacketsAndAdmitsOnlyAShortLastBlock()
+    {
+        SessionId session = WireContractTests.Session(8);
+        ReadOnlySequence<byte> block = new ReadOnlySequence<byte>(WireContractTests.OpusData([0xF8, 0x01], [0xF8, 0x02]));
+        ReadOnlySequence<byte> packet = new ReadOnlySequence<byte>(WireContractTests.OpusData([0xF8, 0x03]));
+        Assert.Null(FlowReceiver.Create(session, 1, WireContractTests.Opus(), 1024, 64, 0, out FlowReceiver? flow));
+        Assert.NotNull(flow);
+
+        Assert.Equal(FlowError.InvalidPayload, flow.Admit(new AudioHeader(session, 1, 0, 0, 1921), block, out _));
+        Assert.Equal(FlowError.InvalidPayload, flow.Admit(new AudioHeader(session, 1, 0, 0, 1), new ReadOnlySequence<byte>(WireContractTests.OpusData([0xFB])), out _));
+        Assert.Equal(FlowError.InvalidPayload, flow.Admit(new AudioHeader(session, 1, 0, 0, 1), WireContractTests.Data(3), out _));
+        Assert.Null(flow.Admit(new AudioHeader(session, 1, 0, 0, 1920), block, out Admission admission));
+        Assert.Null(flow.Commit(admission));
+        Assert.Null(flow.Consume(8, out CreditUpdate update));
+        Assert.Equal(new CreditUpdate(72, 8), update);
+
+        Assert.Null(flow.Admit(new AudioHeader(session, 1, 1, 1920, 1000), block, out admission));
+        Assert.Null(flow.End(2, 2920));
+        Assert.Null(flow.Commit(admission));
+        Assert.True(flow.IsFinished);
+
+        Assert.Null(FlowReceiver.Create(session, 1, WireContractTests.Opus(), 1024, 64, 0, out FlowReceiver? late));
+        Assert.NotNull(late);
+        Assert.Null(late.Admit(new AudioHeader(session, 1, 0, 0, 100), packet, out admission));
+        Assert.Null(late.Commit(admission));
+        Assert.False(late.IsFinished);
+        Assert.Equal(FlowError.BeyondEnd, late.Admit(new AudioHeader(session, 1, 1, 100, 960), packet, out _));
+        Assert.Equal(FlowError.ConflictingEnd, late.End(2, 1060));
+        Assert.Null(late.End(1, 100));
+        Assert.True(late.IsFinished);
+
+        Assert.Null(FlowReceiver.Create(session, 1, WireContractTests.Opus(), 1024, 64, 0, out FlowReceiver? early));
+        Assert.NotNull(early);
+        Assert.Null(early.End(2, 1920));
+        Assert.Equal(FlowError.InvalidPayload, early.Admit(new AudioHeader(session, 1, 0, 0, 100), packet, out _));
+        Assert.Null(early.Admit(new AudioHeader(session, 1, 0, 0, 960), packet, out admission));
+        Assert.Null(early.Commit(admission));
+        Assert.Null(early.Admit(new AudioHeader(session, 1, 1, 960, 960), packet, out admission));
+        Assert.Null(early.Commit(admission));
+        Assert.True(early.IsFinished);
+
+        Assert.Null(FlowReceiver.Create(session, 1, WireContractTests.Opus(), 1024, 64, 0, out FlowReceiver? landing));
+        Assert.NotNull(landing);
+        Assert.Null(landing.End(1, 100));
+        Assert.Null(landing.Admit(new AudioHeader(session, 1, 0, 0, 100), packet, out admission));
+        Assert.False(landing.IsFinished);
+        Assert.Null(landing.Commit(admission));
+        Assert.True(landing.IsFinished);
+
+        Assert.Null(FlowReceiver.Create(session, 1, WireContractTests.Opus(), 1024, 64, 0, out FlowReceiver? crossed));
+        Assert.NotNull(crossed);
+        Assert.Null(crossed.Admit(new AudioHeader(session, 1, 0, 0, 100), packet, out admission));
+        Assert.Null(crossed.End(2, 1060));
+        Assert.Equal(FlowError.InvalidPayload, crossed.Commit(admission));
+        Assert.Null(crossed.Admit(new AudioHeader(session, 1, 0, 0, 960), packet, out admission));
+        Assert.Null(crossed.Commit(admission));
+        Assert.False(crossed.IsFinished);
     }
 
     /// <summary>

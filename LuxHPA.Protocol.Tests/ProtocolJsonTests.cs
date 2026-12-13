@@ -24,6 +24,7 @@ public sealed class ProtocolJsonTests
     {
         ControlMessage.Hello hello = WireContractTests.Hello("resolver") with
         {
+            Capabilities = new Capabilities { Formats = [WireContractTests.Pcm32(), WireContractTests.Opus()], MaxAudioPayload = 16 * 1024 },
             Info = WireContractTests.Info() with
             {
                 Platform = new PlayerPlatform { Os = "linux", OsVersion = null, Arch = "x86_64", HostName = "Café \"q\" <>&" },
@@ -44,6 +45,7 @@ public sealed class ProtocolJsonTests
 
         Assert.Equal(info, JsonSerializer.Serialize(hello.Info, options));
         Assert.Equal(capabilities, JsonSerializer.Serialize(hello.Capabilities, options));
+        Assert.Contains("{\"format\":\"opus\",\"sample_rate_hz\":48000,\"channels\":2}", capabilities);
         Assert.Equal($@"{{""info"":{info},""capabilities"":{capabilities}}}", json);
         Assert.Equal(view, JsonSerializer.Deserialize<PlayerView>(json, options));
         Assert.Equal(Encoding.UTF8.GetString(frame.WrittenSpan.Slice(ProtocolLimits.HeaderLength)), JsonSerializer.Serialize<ControlMessage>(hello, options));

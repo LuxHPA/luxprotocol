@@ -1,22 +1,29 @@
 # LuxHPA protocol
 
-The protocol between LuxDSP, the server, and its players. A player receives a bit-perfect PCM or DSD stream,
-plays it on its device and reports its state back. `LuxHPA.Protocol` implements it; this page is enough to write a
-player in another language.
+The protocol between LuxDSP, the server, and its players. A player receives a bit-perfect PCM or DSD stream, or an
+Opus stream, plays it on its device and reports its state back. `LuxHPA.Protocol` implements it; this page is enough
+to write a player in another language.
 
-Protocol version: **1**.
+Protocol version: **2**.
 
 ## Connections
 
-A player opens two TCP connections to the server:
+A player opens two WebSocket connections to the HTTP port of the server, 8790 by default:
 
-| Connection | Port | Carries |
+| Connection | Path | Carries |
 |---|---|---|
-| control | 8791 by default (`LUXDSP_PLAYER_CONTROL_BIND`) | JSON control messages, both ways |
-| audio | `audio_port` of `welcome`, 8792 by default (`LUXDSP_PLAYER_AUDIO_BIND`) | `attach_audio` and `audio_attached`, then audio frames from the server only |
+| control | `/player/control` | JSON control messages, both ways |
+| audio | `/player/audio` | `attach_audio` and `audio_attached`, then audio frames from the server only |
 
-The player connects the audio connection to the host of the control connection. The two connections form one
+The player opens the audio connection on the host and port of the control connection. The two connections form one
 session; when either closes, the session ends.
+
+Each connection carries binary messages that form one continuous stream of frames: each write is one message, a
+message may hold several frames and a frame may span several messages. Closing
+the WebSocket ends the stream.
+
+The server may answer the upgrade with 401 or 403 when the player needs a session it does not have. The answer comes
+before `hello`, is not a `reject`, and is fatal as a `reject`.
 
 ## Frames
 
@@ -43,12 +50,17 @@ Audio metadata:
 | 32–39 | position | first unit of the block |
 | 40–43 | units | units in the block, nonzero |
 
-A unit is one PCM frame, or one DSD bit per channel. The data holds exactly `units` in the epoch format:
+A unit is one PCM frame, one DSD bit per channel, or one frame of the PCM that Opus decodes to, at 48 kHz. The data
+holds `units` in the epoch format:
 
 - PCM: `units × channels × ⌈valid_bits / 8⌉` bytes, interleaved, in the byte order of `endianness`. An integer sample
   keeps its significant bits at the top of its bytes.
 - DSD: `units` is a multiple of 8; `units / 8 × channels` bytes, one byte of each channel in turn, bits in
   `bit_order`.
+- Opus: one or more whole packets, each as `[u16 length][packet]` with a nonzero length; the lengths add up to the
+  data. `units` is what the packets decode to, from the TOC of each packet (RFC 6716, section 3.1), at most 120 ms
+  per packet. Only the last block of the epoch may declare fewer units than its packets decode to: the player drops
+  the rest, and no block follows it.
 
 ## Control JSON
 
@@ -78,9 +90,13 @@ sequenceDiagram
     participant P as player
     participant S as server
     Note over P,S: control connection
+    P->>S: WebSocket upgrade, /player/control
+    S->>P: 101, or 401 / 403
     P->>S: hello
     S->>P: welcome or reject
     Note over P,S: audio connection
+    P->>S: WebSocket upgrade, /player/audio
+    S->>P: 101, or 401 / 403
     P->>S: attach_audio
     S->>P: audio_attached or reject
     Note over P,S: control connection
@@ -88,8 +104,8 @@ sequenceDiagram
     S->>P: server_volume
 ```
 
-1. The player sends `hello` first on the control connection.
-2. The server answers `welcome` with the session, the audio port and a one-time audio token, or `reject`.
+1. The player opens the control connection and sends `hello` first on it.
+2. The server answers `welcome` with the session and a one-time audio token, or `reject`.
 3. The player opens the audio connection and sends `attach_audio` first on it.
 4. The server answers `audio_attached` on the audio connection and `session_ready` on the control connection. The
    session is ready. `server_volume` follows once the server knows it; until then LuxPlayer takes `returns` as true.
@@ -157,7 +173,7 @@ another it closes the connections and ends, as on that `reject`.
 | `info` | PlayerInfo | what the player is and how its output is set up |
 | `capabilities` | Capabilities | the formats the player accepts |
 | `player_jiffies` | u32 | player clock at sending |
-| `protocol_version` | u32 | 1 |
+| `protocol_version` | u32 | 2 |
 
 **`welcome`** (carries `session`)
 
@@ -165,7 +181,6 @@ another it closes the connections and ends, as on that `reject`.
 |---|---|---|
 | `session` | SessionId | the session |
 | `audio_token` | AudioToken | for `attach_audio`; valid once |
-| `audio_port` | u16 | port of the audio connection, nonzero |
 | `heartbeat_interval_ms` | u32 | heartbeat interval, nonzero (LuxDSP: 2000) |
 | `timeout_ms` | u32 | silence that ends the session, above the interval (LuxDSP: 10 000) |
 | `protocol_version` | u32 | the version of the server |
@@ -216,6 +231,9 @@ the session after `timeout_ms` without any message from the other.
 | `start_position` | u64 | position of the first block |
 | `latency_units` | u64 | units from `start_position` that precede the content: the delay of the DSP chain |
 | `processing` | u64 | identifies the conversion and the DSP profile; an output kept open for another value reopens |
+| `codec_delay_units` | u32? | present exactly with `opus`: the units the decoder drops at the start, its pre-skip |
+
+The player resets its Opus decoder at every `prepare`, `flush` and `stop`.
 
 **`prepared`**
 
@@ -243,7 +261,7 @@ the session after `timeout_ms` without any message from the other.
 | Field | Type | Meaning |
 |---|---|---|
 | `epoch` | u64 | the epoch |
-| `total_granted_bytes` | u64 | audio data bytes the server may have sent in the epoch so far |
+| `total_granted_bytes` | u64 | audio data bytes on the wire the server may have sent in the epoch so far |
 
 **`playback_status`**
 
@@ -253,7 +271,7 @@ the session after `timeout_ms` without any message from the other.
 | `state` | PlaybackState | state of the epoch |
 | `position` | u64 | position presented at the DAC at `observed_jiffies` |
 | `position_quality` | PositionQuality | how the position was obtained |
-| `buffered_units` | u64 | units received and not yet passed to the output |
+| `buffered_units` | u64 | units received and not yet passed to the output; decoded frames for Opus |
 | `total_consumed_bytes` | u64 | audio data bytes consumed in the epoch |
 | `underruns` | u64 | times the output ran dry in the epoch and then resumed |
 | `player_jiffies` | u32 | player clock at sending |
@@ -358,8 +376,9 @@ LMS. The server passes it to LMS.
 |---|---|
 | `pcm` | `sample_type` PcmSampleType; `valid_bits` u16; `slot_bits` u16; `endianness` Endianness; `sample_rate_hz` u32; `channels` u16 |
 | `dsd` | `packing` DsdPacking; `layout` DsdLayout; `bit_rate_hz` u32 (2 822 400 for DSD64); `channels` u16; `bit_order` DsdBitOrder |
+| `opus` | `sample_rate_hz` u32, 48 000; `channels` u16, 2 |
 
-Rates and channels are nonzero. An integer PCM sample has `slot_bits` 16, 24 or 32 and `valid_bits` from 16 to
+Rates and channels are nonzero. The bitrate of Opus is a setting of the encoder, not part of the format. An integer PCM sample has `slot_bits` 16, 24 or 32 and `valid_bits` from 16 to
 `slot_bits`; a float sample has `valid_bits` = `slot_bits` = 32 or 64. `slot_bits` is the container on the device;
 the wire carries `⌈valid_bits / 8⌉` bytes.
 
@@ -453,7 +472,8 @@ sequenceDiagram
 - **Audio.** After `prepared`, the server sends blocks on the audio connection, possibly before `start`. Each block
   continues the epoch: `sequence` one more than the previous, from 0; `position` where the previous ended, from
   `start_position`; data no larger than `max_audio_payload`.
-- **Credit.** `total_granted_bytes` counts audio data bytes, metadata excluded, since the start of the epoch. It never
+- **Credit.** `total_granted_bytes` counts audio data bytes on the wire, metadata excluded, since the start of the
+  epoch: for Opus, the packets with their length prefixes. It never
   goes back, nor below what the server has sent. The server never sends past it. The player raises it by the bytes
   its output consumes.
 - **Start.** The player fills its output and plays. `start`, `pause`, `resume` and `volume` apply only to the prepared
@@ -473,7 +493,7 @@ per heartbeat interval when the position has moved; otherwise it sends `clock_st
 player answers each with `control_result`: `applied` when installed, then `completed` (the pause is over, the
 deadline came, the skip finished) or `superseded` (replaced by a later command, `stop` or `flush`); or `rejected`
 at once with `stale_command` (an id not above the last one of the same epoch), `invalid_state` or `buffer_overflow`. LuxDSP keeps at most
-64 commands outstanding.
+64 commands outstanding. For Opus, `skip` and `pause_for` act on frames at 48 kHz, and `advanced_units` counts them.
 
 ### Volume
 
@@ -488,6 +508,7 @@ player scales the samples, linear in dB from −60 dB at 0 to 0 dB at 100. The s
 | Situation | What happens |
 |---|---|
 | framing error: bad magic, unknown kind, length out of bounds, invalid JSON, unknown message, broken constraint, zero epoch or units, a connection closed inside a frame | the receiver closes the connection |
+| 401 or 403 at the WebSocket upgrade | fatal for the player, as a `reject` |
 | during the handshake | the server answers `reject`, then closes |
 | after the handshake: a message of the wrong direction or session, one that breaks the epoch state, any frame from the player on the audio connection | the server closes the session, without `reject` |
 | a message for an epoch or command no longer current | ignored |
@@ -511,6 +532,6 @@ The `reject` codes of the handshake:
 
 There is no resume. A session that ends takes its token, epochs and commands with it; the player connects again
 with a new `hello` and gets a new session. LuxPlayer retries after a pause that starts at 250 ms and doubles up to
-10 s, back to 250 ms once a session is ready. It gives up on a `reject`, except `duplicate_player_id`: after a
+10 s, back to 250 ms once a session is ready. It gives up on 401 or 403 at the upgrade and on a `reject`, except `duplicate_player_id`: after a
 connection breaks without closing, the server holds the old session until `timeout_ms` of silence, and LuxPlayer
 retries until it ends.

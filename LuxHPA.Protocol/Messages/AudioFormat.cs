@@ -1,4 +1,5 @@
 using LuxHPA.Protocol.Json;
+using System.Buffers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -10,6 +11,7 @@ namespace LuxHPA.Protocol.Messages;
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "format")]
 [JsonDerivedType(typeof(Pcm), "pcm")]
 [JsonDerivedType(typeof(Dsd), "dsd")]
+[JsonDerivedType(typeof(Opus), "opus")]
 public abstract record AudioFormat : IJsonWritable
 {
     /// <summary>
@@ -24,12 +26,13 @@ public abstract record AudioFormat : IJsonWritable
     public abstract TypeError? Validate();
 
     /// <summary>
-    /// Bytes of audio data that <paramref name="units"/> occupy in this format; DSD units must be a multiple of 8
+    /// Bytes of audio data that <paramref name="units"/> occupy in this format; DSD units must be a multiple of 8.
+    /// Opus data has no fixed size per unit: <see cref="Opus.TryCountUnits"/> checks it instead.
     /// </summary>
     /// <param name="units">Units of the format</param>
     /// <param name="length">The bytes, when the result is <see langword="null"/></param>
     /// <returns>
-    /// <see langword="null"/>, or <see cref="TypeError.InvalidFormat"/> for an invalid format and
+    /// <see langword="null"/>, or <see cref="TypeError.InvalidFormat"/> for an invalid format or Opus and
     /// <see cref="TypeError.InvalidAlignment"/> for DSD units that are not a multiple of 8
     /// </returns>
     public abstract TypeError? DataLengthForUnits(uint units, out long length);
@@ -169,6 +172,139 @@ public abstract record AudioFormat : IJsonWritable
             writer.Field("bit_rate_hz"u8, this.BitRateHz);
             writer.Field("channels"u8, this.Channels);
             writer.Field("bit_order"u8, this.BitOrder);
+            writer.WriteEndObject();
+        }
+    }
+
+    /// <summary>
+    /// Opus at 48 kHz in two channels; a unit is one frame of the decoded PCM. The data of a block is a sequence of
+    /// whole packets, each preceded by its length as a big-endian <c>u16</c>, and decodes to the units of the block;
+    /// only the last block of an epoch declares fewer units, and the player drops the rest. The bitrate is a setting of
+    /// the encoder, not of the format.
+    /// </summary>
+    public sealed record Opus : AudioFormat
+    {
+        /// <summary>Units of the longest packet: 120 ms at 48 kHz</summary>
+        private const int MaxPacketUnits = 5760;
+
+        /// <summary>Frames per second of the decoded PCM: 48000</summary>
+        public required uint SampleRateHz { get; init; }
+
+        /// <summary>Channels: 2</summary>
+        public required ushort Channels { get; init; }
+
+        /// <summary>
+        /// Units a packet decodes to, from its TOC byte and, for a packet of code 3, its frame count byte (RFC 6716,
+        /// section 3.1)
+        /// </summary>
+        /// <param name="packet">The packet, or its first two bytes when it is longer</param>
+        /// <returns>
+        /// The units, or 0 for an empty packet, a packet of code 3 without its frame count byte, a frame count of 0
+        /// or more than 120 ms of audio
+        /// </returns>
+        public static uint PacketUnits(ReadOnlySpan<byte> packet)
+        {
+            if (packet.IsEmpty)
+                return 0;
+
+            int toc = packet[0];
+            int frameUnits;
+            if ((toc & 0x80) != 0)
+            {
+                // CELT: 2.5, 5, 10 or 20 ms
+                frameUnits = 120 << ((toc >> 3) & 0x3);
+            }
+            else if ((toc & 0x60) == 0x60)
+            {
+                // Hybrid: 10 or 20 ms
+                frameUnits = (toc & 0x08) != 0 ? 960 : 480;
+            }
+            else
+            {
+                // SILK: 10, 20, 40 or 60 ms
+                int size = (toc >> 3) & 0x3;
+                frameUnits = size == 3 ? 2880 : 480 << size;
+            }
+
+            int frames;
+            switch (toc & 0x3)
+            {
+                case 0:
+                    frames = 1;
+                    break;
+                case 1:
+                case 2:
+                    frames = 2;
+                    break;
+                default:
+                    if (packet.Length < 2)
+                        return 0;
+
+                    frames = packet[1] & 0x3F;
+                    break;
+            }
+
+            int units = frames * frameUnits;
+            return frames == 0 || units > MaxPacketUnits ? 0 : (uint)units;
+        }
+
+        /// <summary>
+        /// Checks the structure of the data of a block and counts the units its packets decode to: the lengths add
+        /// up to the data, there is at least one packet, no packet is empty and every TOC is valid
+        /// </summary>
+        /// <param name="data">The audio data of a block</param>
+        /// <param name="units">The units the packets decode to, when the result is <see langword="true"/></param>
+        /// <returns>Whether the data is a valid sequence of packets</returns>
+        public static bool TryCountUnits(ReadOnlySequence<byte> data, out uint units)
+        {
+            units = 0;
+            if (data.IsEmpty)
+                return false;
+
+            SequenceReader<byte> reader = new SequenceReader<byte>(data);
+            Span<byte> head = stackalloc byte[2];
+            while (!reader.End)
+            {
+                if (!reader.TryReadBigEndian(out short prefix))
+                    return false;
+
+                int length = (ushort)prefix;
+                if (length == 0 || reader.Remaining < length)
+                    return false;
+
+                Span<byte> packetHead = head.Slice(0, Math.Min(length, head.Length));
+                reader.TryCopyTo(packetHead);
+                uint packetUnits = PacketUnits(packetHead);
+                if (packetUnits == 0)
+                    return false;
+
+                units += packetUnits;
+                reader.Advance(length);
+            }
+
+            return true;
+        }
+
+        /// <inheritdoc />
+        public override TypeError? Validate()
+        {
+            return this.SampleRateHz == 48_000 && this.Channels == 2 ? null : TypeError.InvalidFormat;
+        }
+
+        /// <inheritdoc />
+        public override TypeError? DataLengthForUnits(uint units, out long length)
+        {
+            length = 0;
+            return TypeError.InvalidFormat;
+        }
+
+        /// <inheritdoc />
+        private protected override void WriteJson(Utf8JsonWriter writer)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("format"u8, "opus"u8);
+            writer.Field("sample_rate_hz"u8, this.SampleRateHz);
+            writer.Field("channels"u8, this.Channels);
             writer.WriteEndObject();
         }
     }
