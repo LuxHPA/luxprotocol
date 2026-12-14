@@ -369,6 +369,29 @@ public sealed class WireContractTests
     }
 
     /// <summary>
+    /// A length prefix of <c>0xFFFF</c> reads as 65 535 bytes, not as a negative length, and a prefix one byte past the
+    /// data that follows it is refused, however the packet is split across segments
+    /// </summary>
+    [Fact]
+    public void OpusLengthPrefixIsUnsignedAndBoundedByTheData()
+    {
+        byte[] packet = new byte[ushort.MaxValue];
+        packet[0] = 0xF8;
+        byte[] longest = OpusData(packet);
+        Assert.Equal(0xFF, longest[0]);
+        Assert.Equal(0xFF, longest[1]);
+        Assert.True(AudioFormat.Opus.TryCountUnits(SplitAt(longest, 1), out uint units));
+        Assert.Equal(960u, units);
+        Assert.True(AudioFormat.Opus.TryCountUnits(SplitAt(longest, 3), out units));
+        Assert.Equal(960u, units);
+
+        byte[] data = OpusData([0xF8, 0x01, 0x02], [0x08, 0x03, 0x04]);
+        byte[] truncated = data.AsSpan(0, data.Length - 1).ToArray();
+        for (int split = 0; split <= truncated.Length; split++)
+            Assert.False(AudioFormat.Opus.TryCountUnits(SplitAt(truncated, split), out _));
+    }
+
+    /// <summary>
     /// A reader of a <c>hello</c> returns a <c>hello</c> of another protocol version, or without one, as its preview,
     /// whatever fields it adds or changes; the <c>hello</c> of this version decodes strictly, and only the first frame
     /// is read so

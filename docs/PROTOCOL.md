@@ -23,7 +23,9 @@ message may hold several frames and a frame may span several messages. Closing
 the WebSocket ends the stream.
 
 The server may answer the upgrade with 401 or 403 when the player needs a session it does not have. The answer comes
-before `hello`, is not a `reject`, and is fatal as a `reject`.
+before `hello`, is not a `reject`, and is fatal as a `reject`. LuxPlayer ends with it as a reason of its own,
+`SessionRefused` on `PlayerException` and on `EmbeddedPlayer`, apart from the `reject` codes and its other errors: an
+application that gives the `Cookie` header of the upgrade learns from it that its session is no longer valid.
 
 ## Frames
 
@@ -235,9 +237,9 @@ the session after `timeout_ms` without any message from the other.
 | `start_position` | u64 | position of the first block |
 | `latency_units` | u64 | units from `start_position` that precede the content: the delay of the DSP chain |
 | `processing` | u64 | identifies the conversion and the DSP profile; an output kept open for another value reopens |
-| `codec_delay_units` | u32? | present exactly with `opus`: the units the decoder drops at the start, its pre-skip |
+| `codec_delay_units` | u32? | non-null exactly with `opus`: the units the decoder drops at the start, its pre-skip |
 
-The player resets its Opus decoder at every `prepare`, `flush` and `stop`.
+The player resets its Opus decoder at every `prepare`.
 
 **`prepared`**
 
@@ -275,7 +277,7 @@ The player resets its Opus decoder at every `prepare`, `flush` and `stop`.
 | `state` | PlaybackState | state of the epoch |
 | `position` | u64 | position presented at the DAC at `observed_jiffies` |
 | `position_quality` | PositionQuality | how the position was obtained |
-| `buffered_units` | u64 | units received and not yet passed to the output; decoded frames for Opus |
+| `buffered_units` | u64 | units received and not yet passed to the output; for Opus they count the units the blocks declare, the packets still queued undecoded included |
 | `total_consumed_bytes` | u64 | audio data bytes consumed in the epoch |
 | `underruns` | u64 | times the output ran dry in the epoch and then resumed |
 | `player_jiffies` | u32 | player clock at sending |
@@ -382,9 +384,9 @@ LMS. The server passes it to LMS.
 | `dsd` | `packing` DsdPacking; `layout` DsdLayout; `bit_rate_hz` u32 (2 822 400 for DSD64); `channels` u16; `bit_order` DsdBitOrder |
 | `opus` | `sample_rate_hz` u32, 48 000; `channels` u16, 2 |
 
-Rates and channels are nonzero. The bitrate of Opus is a setting of the encoder, not part of the format. An integer PCM sample has `slot_bits` 16, 24 or 32 and `valid_bits` from 16 to
-`slot_bits`; a float sample has `valid_bits` = `slot_bits` = 32 or 64. `slot_bits` is the container on the device;
-the wire carries `⌈valid_bits / 8⌉` bytes.
+Rates and channels are nonzero. The bitrate of Opus is a setting of the encoder, not part of the format. An integer
+PCM sample has `slot_bits` 16, 24 or 32 and `valid_bits` from 16 to `slot_bits`; a float sample has `valid_bits` =
+`slot_bits` = 32 or 64. `slot_bits` is the container on the device; the wire carries `⌈valid_bits / 8⌉` bytes.
 
 **Capabilities**: `formats` [AudioFormat], 1 to 64 without duplicates; `max_audio_payload` u32, the largest audio
 data per block the player takes, 1 to 262 144.
@@ -496,9 +498,9 @@ per heartbeat interval when the position has moved; otherwise it sends `clock_st
 `pause_for`, `skip` and `resume_at` carry a `command_id`, one more than the previous in the session in LuxDSP. The
 player answers each with `control_result`: `applied` when installed, then `completed` (the pause is over, the
 deadline came, the skip finished) or `superseded` (replaced by a later command, `stop` or `flush`); or `rejected`
-at once with `stale_command` (an id not above the last one of the same epoch), `invalid_state` or `buffer_overflow`. LuxDSP keeps at most
-64 commands outstanding. For Opus, `skip` and `pause_for` act on frames at 48 kHz, and the `advanced_units` of a
-`skip` counts frames at 48 kHz.
+at once with `stale_command` (an id not above the last one of the same epoch), `invalid_state` or
+`buffer_overflow`. LuxDSP keeps at most 64 commands outstanding. For Opus, `skip` and `pause_for` act on frames at
+48 kHz, and the `advanced_units` of a `skip` counts frames at 48 kHz.
 
 ### Volume
 
@@ -513,7 +515,7 @@ player scales the samples, linear in dB from −60 dB at 0 to 0 dB at 100. The s
 | Situation | What happens |
 |---|---|
 | framing error: bad magic, unknown kind, length out of bounds, invalid JSON, unknown message, broken constraint, zero epoch or units, a connection closed inside a frame | the receiver closes the connection |
-| 401 or 403 at the WebSocket upgrade | fatal for the player, as a `reject` |
+| 401 or 403 at the WebSocket upgrade | fatal for the player, as a `reject`; LuxPlayer reports it as `SessionRefused` |
 | during the handshake | the server answers `reject`, then closes |
 | after the handshake: a message of the wrong direction or session, one that breaks the epoch state, any frame from the player on the audio connection | the server closes the session, without `reject` |
 | a message for an epoch or command no longer current | ignored |
@@ -537,6 +539,6 @@ The `reject` codes of the handshake:
 
 There is no resume. A session that ends takes its token, epochs and commands with it; the player connects again
 with a new `hello` and gets a new session. LuxPlayer retries after a pause that starts at 250 ms and doubles up to
-10 s, back to 250 ms once a session is ready. It gives up on 401 or 403 at the upgrade and on a `reject`, except `duplicate_player_id`: after a
-connection breaks without closing, the server holds the old session until `timeout_ms` of silence, and LuxPlayer
-retries until it ends.
+10 s, back to 250 ms once a session is ready. It gives up on 401 or 403 at the upgrade, as `SessionRefused`, and on
+a `reject`, except `duplicate_player_id`: after a connection breaks without closing, the server holds the old
+session until `timeout_ms` of silence, and LuxPlayer retries until it ends.

@@ -185,7 +185,7 @@ public abstract record AudioFormat : IJsonWritable
     public sealed record Opus : AudioFormat
     {
         /// <summary>Units of the longest packet: 120 ms at 48 kHz</summary>
-        private const int MaxPacketUnits = 5760;
+        public const int MaxPacketUnits = 5760;
 
         /// <summary>Frames per second of the decoded PCM: 48000</summary>
         public required uint SampleRateHz { get; init; }
