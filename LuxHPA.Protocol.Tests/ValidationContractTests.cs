@@ -132,7 +132,10 @@ public sealed class ValidationContractTests
         Assert.Null(flow.Admit(new AudioHeader(session, 1, 2, 12, 1), WireContractTests.Data(8), out admission));
         Assert.Null(flow.Commit(admission));
         Assert.True(flow.IsFinished);
-        Assert.Equal(FlowError.AlreadyFinished, flow.End(3, 13));
+        Assert.Equal(new WireU64(3), flow.NextSequence);
+        // A resumed session states its end again
+        Assert.Null(flow.End(3, 13));
+        Assert.Equal(FlowError.AlreadyFinished, flow.End(3, 14));
         Assert.Equal(FlowError.AlreadyFinished, flow.Commit(admission));
         Assert.Equal(FlowError.AlreadyFinished, flow.Admit(new AudioHeader(session, 1, 3, 13, 1), WireContractTests.Data(8), out _));
 

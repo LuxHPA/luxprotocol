@@ -277,17 +277,17 @@ public sealed class FlowReceiver
 
     /// <summary>
     /// Installs the end-of-stream barrier. While earlier audio is still in flight, blocks are admitted only up to the
-    /// announced sequence and position.
+    /// announced sequence and position. The same barrier again, as a resumed session sends it, changes nothing.
     /// </summary>
     /// <param name="sequence">The sequence of the block after the last one</param>
     /// <param name="endPosition">The position after the last unit</param>
     /// <returns><see langword="null"/>, or why the end of stream is refused</returns>
     public FlowError? End(WireU64 sequence, WireU64 endPosition)
     {
-        if (this.IsFinished)
-            return FlowError.AlreadyFinished;
-
         EndBarrier barrier = new EndBarrier(sequence.Value, endPosition.Value);
+        if (this.IsFinished)
+            return this._pendingEnd == barrier ? null : FlowError.AlreadyFinished;
+
         if (this._pendingEnd.HasValue && this._pendingEnd.Value != barrier)
             return FlowError.ConflictingEnd;
 
@@ -319,6 +319,12 @@ public sealed class FlowReceiver
 
     /// <summary>Credit to grant when the epoch is prepared</summary>
     public CreditUpdate InitialCredit => new CreditUpdate(this._totalGranted, this._totalConsumed);
+
+    /// <summary>The sequence of the next block to admit: the first not received whole</summary>
+    public WireU64 NextSequence => new WireU64(this._nextSequence);
+
+    /// <summary>The cumulative credit granted so far</summary>
+    public WireU64 TotalGranted => new WireU64(this._totalGranted);
 
     #endregion
 
