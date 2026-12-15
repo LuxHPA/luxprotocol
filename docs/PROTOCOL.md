@@ -500,8 +500,9 @@ While an epoch is open, LuxPlayer sends `playback_status`, preceded by a `credit
 per heartbeat interval when the position has moved; otherwise it sends `clock_status` at that interval.
 
 `buffering` is the state of an epoch started and filling its output, and of an epoch whose buffer ran empty while it
-played: the player holds its output at the position the audio ran out at, and plays again once half its buffer is
-filled, or once every block up to `end_of_stream` has come. A `start` or `resume` meanwhile leaves it filling.
+played: the player holds its output at the position the audio ran out at, and plays again once it holds what its
+output needs to start, as at the start of the epoch, or once every block up to `end_of_stream` has come. A `start` or
+`resume` meanwhile leaves it filling.
 
 ### Duration commands
 
