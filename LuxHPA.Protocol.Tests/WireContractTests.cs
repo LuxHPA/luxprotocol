@@ -730,33 +730,19 @@ public sealed class WireContractTests
     [Fact]
     public void LogMessagesRoundTripWithCanonicalJson()
     {
-        ControlMessage.LogRequest request = new ControlMessage.LogRequest
-        {
-            Session = Session(4),
-            RequestId = 9,
-            AfterSequence = 0,
-            MaxLines = 32,
-        };
-        byte[] encoded = Encode(request);
-        string json = Encoding.UTF8.GetString(encoded.AsSpan(ProtocolLimits.HeaderLength));
-        Assert.Contains("\"type\":\"log_request\"", json);
-        Assert.Contains("\"request_id\":\"9\"", json);
-        Assert.Equal(request, DecodeControl(encoded.AsSpan(ProtocolLimits.HeaderLength)));
-
         ControlMessage.LogLines lines = new ControlMessage.LogLines
         {
             Session = Session(4),
-            RequestId = 9,
-            Lines = [Line(3, "connected"), Line(5, "prepared epoch 1")],
-            LatestSequence = 6,
+            Dropped = 3,
+            Lines = [Line("connected"), Line("prepared epoch 1")],
         };
-        encoded = Encode(lines);
-        json = Encoding.UTF8.GetString(encoded.AsSpan(ProtocolLimits.HeaderLength));
-        Assert.Contains("\"level\":\"info\"", json);
-        Assert.Contains("\"sequence\":\"3\"", json);
+        byte[] encoded = Encode(lines);
+        string json = Encoding.UTF8.GetString(encoded.AsSpan(ProtocolLimits.HeaderLength));
+        Assert.StartsWith("{\"type\":\"log_lines\",\"session\":\"04040404040404040404040404040404\",\"dropped\":\"3\",\"lines\":[", json);
+        Assert.Contains("{\"player_jiffies\":7,\"level\":\"info\",\"component\":\"middleware\",\"message\":\"connected\"}", json);
         Assert.Equal<ControlMessage>(lines, DecodeControl(encoded.AsSpan(ProtocolLimits.HeaderLength)));
 
-        foreach (LogLevel level in new LogLevel[] { LogLevel.Warn, LogLevel.Info, LogLevel.Debug, LogLevel.Trace })
+        foreach (LogLevel level in Enum.GetValues<LogLevel>())
         {
             foreach (ControlMessage message in new ControlMessage[]
                      {
@@ -768,46 +754,67 @@ public sealed class WireContractTests
             }
         }
 
-        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize("\"verbose\"", ProtocolJsonContext.Default.LogLevel));
+        Assert.Equal([LogLevel.Error, LogLevel.Warn, LogLevel.Info, LogLevel.Debug], Enum.GetValues<LogLevel>());
+        Assert.Equal("\"error\"", JsonSerializer.Serialize(LogLevel.Error, ProtocolJsonContext.Default.LogLevel));
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize("\"trace\"", ProtocolJsonContext.Default.LogLevel));
+        Assert.Throws<ProtocolException>(() => DecodeControl(Encoding.UTF8.GetBytes(
+            "{\"type\":\"log_request\",\"session\":\"04040404040404040404040404040404\",\"request_id\":\"1\",\"after_sequence\":\"0\",\"max_lines\":32}")));
     }
 
     /// <summary>
-    /// The log messages bound their ids, lines, strings and sequences
+    /// The log messages bound their ids, strings and batch bytes, and the widest batch still fits a control frame
     /// </summary>
     [Fact]
     public void LogMessagesEnforceBounds()
     {
-        Assert.Equal(TypeError.InvalidLog, LogRequest(0, 8).Validate());
-        Assert.Equal(TypeError.InvalidLog, LogRequest(1, 0).Validate());
-        Assert.Null(LogRequest(1, ProtocolLimits.MaxLogLines).Validate());
-        Assert.Equal(TypeError.InvalidLog, LogRequest(1, ProtocolLimits.MaxLogLines + 1).Validate());
         Assert.Equal(TypeError.InvalidLog,
             new ControlMessage.SetLogLevel { Session = Session(4), RequestId = 0, Level = LogLevel.Debug }.Validate());
 
-        Assert.Null(LogBatch([], 0).Validate());
-        Assert.Null(LogBatch([Line(1, new string('x', ProtocolLimits.MaxLogMessage))], 1).Validate());
-        Assert.Equal(TypeError.InvalidLog, LogBatch([Line(1, new string('x', ProtocolLimits.MaxLogMessage + 1))], 1).Validate());
-        Assert.Equal(TypeError.InvalidLog, LogBatch([Line(1, "two\nlines")], 1).Validate());
-        Assert.Equal(TypeError.EmptyString, LogBatch([Line(1, "")], 1).Validate());
-        Assert.Equal(TypeError.InvalidLog, LogBatch([Line(0, "zero")], 1).Validate());
-        Assert.Equal(TypeError.InvalidLog, LogBatch([Line(2, "a"), Line(2, "b")], 2).Validate());
-        Assert.Equal(TypeError.InvalidLog, LogBatch([Line(3, "ahead")], 2).Validate());
-        LogLine longComponent = Line(1, "a") with { Component = new string('c', ProtocolLimits.MaxLogComponent + 1) };
-        Assert.Equal(TypeError.InvalidLog, LogBatch([longComponent], 1).Validate());
-        ValueList<LogLine> full = ValueList.Create<LogLine>(Enumerable.Range(1, ProtocolLimits.MaxLogLines + 1)
-            .Select(sequence => Line((ulong)sequence, "line")).ToArray());
-        Assert.Equal(TypeError.InvalidLog, LogBatch(full, ProtocolLimits.MaxLogLines + 1).Validate());
+        Assert.Null(LogBatch([]).Validate());
+        Assert.Null(LogBatch([Line(new string('x', ProtocolLimits.MaxLogMessage))]).Validate());
+        Assert.Equal(TypeError.InvalidLog, LogBatch([Line(new string('x', ProtocolLimits.MaxLogMessage + 1))]).Validate());
+        Assert.Equal(TypeError.InvalidLog, LogBatch([Line("two\nlines")]).Validate());
+        Assert.Equal(TypeError.EmptyString, LogBatch([Line("")]).Validate());
+        LogLine longComponent = Line("a") with { Component = new string('c', ProtocolLimits.MaxLogComponent + 1) };
+        Assert.Equal(TypeError.InvalidLog, LogBatch([longComponent]).Validate());
 
-        LogLine widest = Line(1, "") with
+        LogLine small = Line("line");
+        int fitting = ProtocolLimits.MaxLogBatch / LogLine.BatchBytes(small.Component, small.Message);
+        Assert.Null(LogBatch(ValueList.Create(Enumerable.Repeat(small, fitting).ToArray())).Validate());
+        Assert.Equal(TypeError.InvalidLog, LogBatch(ValueList.Create(Enumerable.Repeat(small, fitting + 1).ToArray())).Validate());
+
+        // Every character of these escapes to six bytes or more per byte of UTF-8, the worst JSON makes of text
+        foreach (string escaped in new[] { "\"", "<", "\u00e9" })
         {
-            Component = new string('c', ProtocolLimits.MaxLogComponent),
-            Message = new string('"', ProtocolLimits.MaxLogMessage),
-        };
-        ControlMessage.LogLines widestBatch = LogBatch(
-            ValueList.Create<LogLine>(Enumerable.Range(1, ProtocolLimits.MaxLogLines)
-                .Select(sequence => widest with { Sequence = (ulong)sequence }).ToArray()),
-            ulong.MaxValue);
-        Encode(widestBatch);
+            LogLine widest = new LogLine
+            {
+                PlayerJiffies = uint.MaxValue,
+                Level = LogLevel.Debug,
+                Component = new string('<', ProtocolLimits.MaxLogComponent),
+                Message = "",
+            };
+            List<LogLine> batch = new List<LogLine>();
+            int bytes = 0;
+            int messageBytes = Encoding.UTF8.GetByteCount(escaped);
+            widest = widest with
+            {
+                Message = string.Concat(Enumerable.Repeat(escaped, ProtocolLimits.MaxLogMessage / messageBytes)),
+            };
+            while (bytes + LogLine.BatchBytes(widest.Component, widest.Message) <= ProtocolLimits.MaxLogBatch)
+            {
+                batch.Add(widest);
+                bytes += LogLine.BatchBytes(widest.Component, widest.Message);
+            }
+            LogLine shortest = widest with { Component = "c", Message = escaped };
+            while (bytes + LogLine.BatchBytes(shortest.Component, shortest.Message) <= ProtocolLimits.MaxLogBatch)
+            {
+                batch.Add(shortest);
+                bytes += LogLine.BatchBytes(shortest.Component, shortest.Message);
+            }
+            ControlMessage.LogLines full = LogBatch(ValueList.Create(batch.ToArray())) with { Dropped = ulong.MaxValue };
+            Assert.Null(full.Validate());
+            Assert.True(Encode(full).Length <= ProtocolLimits.HeaderLength + ProtocolLimits.MaxControlBody);
+        }
     }
 
     /// <summary>
@@ -1138,14 +1145,12 @@ public sealed class WireContractTests
     /// <summary>
     /// A log line at info level
     /// </summary>
-    /// <param name="sequence">The sequence of the line</param>
     /// <param name="message">The text of the line</param>
     /// <returns>The line</returns>
-    private static LogLine Line(ulong sequence, string message)
+    private static LogLine Line(string message)
     {
         return new LogLine
         {
-            Sequence = sequence,
             PlayerJiffies = 7,
             Level = LogLevel.Info,
             Component = "middleware",
@@ -1154,36 +1159,17 @@ public sealed class WireContractTests
     }
 
     /// <summary>
-    /// A log request of session 4
-    /// </summary>
-    /// <param name="requestId">The id of the request</param>
-    /// <param name="maxLines">The most lines in the answer</param>
-    /// <returns>The message</returns>
-    private static ControlMessage.LogRequest LogRequest(ulong requestId, uint maxLines)
-    {
-        return new ControlMessage.LogRequest
-        {
-            Session = Session(4),
-            RequestId = requestId,
-            AfterSequence = 0,
-            MaxLines = maxLines,
-        };
-    }
-
-    /// <summary>
-    /// A batch of log lines answering request 1 of session 4
+    /// A batch of log lines of session 4, with none dropped
     /// </summary>
     /// <param name="batchLines">The lines</param>
-    /// <param name="latest">The sequence of the latest line of the player</param>
     /// <returns>The message</returns>
-    private static ControlMessage.LogLines LogBatch(ValueList<LogLine> batchLines, ulong latest)
+    private static ControlMessage.LogLines LogBatch(ValueList<LogLine> batchLines)
     {
         return new ControlMessage.LogLines
         {
             Session = Session(4),
-            RequestId = 1,
+            Dropped = 0,
             Lines = batchLines,
-            LatestSequence = latest,
         };
     }
 

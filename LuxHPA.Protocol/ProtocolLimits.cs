@@ -35,13 +35,21 @@ public static class ProtocolLimits
     internal const int MaxCapabilities = 64;
 
     /// <summary>
-    /// Largest number of lines in one <see cref="Messages.ControlMessage.LogLines"/> batch, which keeps the batch
-    /// inside <see cref="MaxControlBody"/>
+    /// Largest <see cref="Messages.ControlMessage.LogLines"/> batch, as the sum of
+    /// <see cref="Messages.LogLine.BatchBytes"/> of its lines. JSON escapes a byte of text into at most six, and each
+    /// line counts <see cref="LogLineOverhead"/> bytes for its fields, so a batch within this limit stays inside
+    /// <see cref="MaxControlBody"/>.
     /// </summary>
-    public const int MaxLogLines = 32;
+    public const int MaxLogBatch = 10 * 1024;
+
+    /// <summary>
+    /// Bytes a log line counts in <see cref="MaxLogBatch"/> besides its component and message: at least the JSON of
+    /// its fields with empty strings
+    /// </summary>
+    public const int LogLineOverhead = 80;
 
     /// <summary>Largest log message, in bytes</summary>
-    public const int MaxLogMessage = 512;
+    public const int MaxLogMessage = 4096;
 
     /// <summary>Largest log component name, in bytes</summary>
     public const int MaxLogComponent = 32;

@@ -163,8 +163,7 @@ another it closes the connections and ends, as on that `reject`.
 | `volume_applied` | player → server | the gain the player holds |
 | `device_volume_changed` | player → server | a level taken outside the music server |
 | `ir` | player → server | a button of the LMS remote |
-| `log_request` | server → player | asks for log lines |
-| `log_lines` | player → server | answers `log_request` |
+| `log_lines` | player → server | the lines the player logged, unsolicited |
 | `set_log_level` | server → player | sets the log level |
 | `log_level_applied` | player → server | answers `set_log_level` |
 
@@ -356,21 +355,13 @@ LMS. The server passes it to LMS.
 
 ### Log
 
-**`log_request`**
+**`log_lines`**: the player sends the lines it logs at the level of `set_log_level` or above, in the order they were
+written, without a request.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `request_id` | u64 | nonzero; the answer carries it back |
-| `after_sequence` | u64 | the lines after this sequence |
-| `max_lines` | u32 | 1 to 32 |
-
-**`log_lines`**
-
-| Field | Type | Meaning |
-|---|---|---|
-| `request_id` | u64 | of the request |
-| `lines` | [LogLine] | up to 32, growing sequences |
-| `latest_sequence` | u64 | the latest line of the player, at least the last of `lines` |
+| `dropped` | u64 | lines the player dropped since the previous batch |
+| `lines` | [LogLine] | the UTF-8 bytes of the component and message of each line plus 80 per line, at most 10 240 |
 
 **`set_log_level`**, **`log_level_applied`**: `request_id` (u64, nonzero), `level` (LogLevel).
 
@@ -424,8 +415,8 @@ sample to its presentation at the DAC.
 null is minus infinity), `muted` bool; `steps` with `left`, `right`, `minimum`, `maximum` i32 (steps within the
 range), `muted` bool.
 
-**LogLine**: `sequence` u64 (nonzero, one more than the previous line of the player process); `player_jiffies` u32;
-`level` LogLevel; `component` string (1 to 32 bytes); `message` string (1 to 512 bytes); no control characters.
+**LogLine**: `player_jiffies` u32, when the line was logged; `level` LogLevel; `component` string (1 to 32 bytes);
+`message` string (1 to 4096 bytes); no control characters.
 
 ## Enumerations
 
@@ -436,7 +427,7 @@ range), `muted` bool.
 | PlaybackState | `idle`, `buffering`, `playing`, `paused`, `scheduled`, `skipping`, `draining`, `ended`, `failed` |
 | ControlPhase | `applied`, `completed`, `superseded`, `rejected` |
 | PositionQuality | `unavailable`, `estimated`, `measured` |
-| LogLevel | `warn`, `info`, `debug`, `trace` |
+| LogLevel | `error`, `warn`, `info`, `debug` |
 | PcmSampleType | `signed_integer`, `float` |
 | Endianness | `little`, `big` |
 | DsdPacking | `raw` |

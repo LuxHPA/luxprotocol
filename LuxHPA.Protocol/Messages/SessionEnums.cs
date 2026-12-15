@@ -130,15 +130,15 @@ public enum PositionQuality
 [JsonConverter(typeof(SnakeCaseEnumConverter<LogLevel>))]
 public enum LogLevel
 {
+    /// <summary>Errors only</summary>
+    Error,
+
     /// <summary>Warnings and errors</summary>
     Warn,
 
     /// <summary>Information, warnings and errors</summary>
     Info,
 
-    /// <summary>Debug lines and the levels above</summary>
+    /// <summary>Every line: debug lines and the levels above</summary>
     Debug,
-
-    /// <summary>Every line</summary>
-    Trace,
 }

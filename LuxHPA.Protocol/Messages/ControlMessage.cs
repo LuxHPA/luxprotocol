@@ -57,7 +57,6 @@ namespace LuxHPA.Protocol.Messages;
 [JsonDerivedType(typeof(Heartbeat), "heartbeat")]
 [JsonDerivedType(typeof(ClockStatus), "clock_status")]
 [JsonDerivedType(typeof(Error), "error")]
-[JsonDerivedType(typeof(LogRequest), "log_request")]
 [JsonDerivedType(typeof(LogLines), "log_lines")]
 [JsonDerivedType(typeof(SetLogLevel), "set_log_level")]
 [JsonDerivedType(typeof(LogLevelApplied), "log_level_applied")]
