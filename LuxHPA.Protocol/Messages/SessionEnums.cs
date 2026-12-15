@@ -70,7 +70,7 @@ public enum PlaybackState
     /// <summary>The epoch is prepared and playback has not started</summary>
     Idle,
 
-    /// <summary>Started, filling the output before playing</summary>
+    /// <summary>Started, or run out of audio while playing: filling the output before playing</summary>
     Buffering,
 
     /// <summary>The output is playing</summary>

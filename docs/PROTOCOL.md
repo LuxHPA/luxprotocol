@@ -499,6 +499,10 @@ sequenceDiagram
 While an epoch is open, LuxPlayer sends `playback_status`, preceded by a `credit`, on every change of state and once
 per heartbeat interval when the position has moved; otherwise it sends `clock_status` at that interval.
 
+`buffering` is the state of an epoch started and filling its output, and of an epoch whose buffer ran empty while it
+played: the player holds its output at the position the audio ran out at, and plays again once half its buffer is
+filled, or once every block up to `end_of_stream` has come. A `start` or `resume` meanwhile leaves it filling.
+
 ### Duration commands
 
 `pause_for`, `skip` and `resume_at` carry a `command_id`, one more than the previous in the session in LuxDSP. The
