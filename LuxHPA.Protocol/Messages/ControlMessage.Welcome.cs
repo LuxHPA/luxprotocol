@@ -26,7 +26,7 @@ public abstract partial record ControlMessage
         /// <summary>The secret a later <see cref="Hello.Resume"/> presents to resume the session</summary>
         public required ResumeToken ResumeToken { get; init; }
 
-        /// <summary>How long the server keeps the session after the connection drops, in milliseconds, above zero</summary>
+        /// <summary>How long the server keeps the session once it suspended it, in milliseconds, above zero</summary>
         public required uint GraceMs { get; init; }
 
         /// <summary>The session is the one the <see cref="Hello.Resume"/> asked for</summary>

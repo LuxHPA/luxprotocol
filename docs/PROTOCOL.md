@@ -189,10 +189,10 @@ another it closes the connections and ends, as on that `reject`.
 | `session` | SessionId | the session |
 | `audio_token` | AudioToken | for `attach_audio`; valid once |
 | `heartbeat_interval_ms` | u32 | heartbeat interval, nonzero (LuxDSP: 2000) |
-| `timeout_ms` | u32 | silence after which the server suspends the session, above the interval (LuxDSP: 10 000) |
+| `timeout_ms` | u32 | silence after which the server closes the connections and suspends the session, above the interval (LuxDSP: 10 000) |
 | `protocol_version` | u32 | the version of the server |
 | `resume_token` | ResumeToken | the secret a later `hello` presents in `resume` |
-| `grace_ms` | u32 | how long the server keeps the session after its connection drops, nonzero (LuxDSP: 60 000) |
+| `grace_ms` | u32 | how long the server keeps the session once it suspended it, nonzero (LuxDSP: 60 000) |
 | `resumed` | bool | true when the session is the one `resume` asked for |
 
 **`reject`** (no `session`)
@@ -548,10 +548,13 @@ The `reject` codes of the handshake:
 
 ## Reconnection
 
-A session outlives its connections for `grace_ms`. When the control or the audio connection drops, or the server
-hears nothing for `timeout_ms`, the server suspends the session: it keeps the session, its epoch and the blocks the
-player has not consumed, and applies the commands of the music server to it. A `hello` with `resume` takes the
-session back within the grace; at its end the server closes the session and the music server gets a stop.
+A session outlives its connections for `grace_ms`, counted from when the server suspends it. The server suspends
+the session once its connections are closed: at once when the player closes one, and when the player falls silent
+after `timeout_ms` and the close of the connections, which waits up to another `timeout_ms` for a player that does
+not answer it. A network that drops without closing the connections therefore starts the grace about 20 s later with
+LuxDSP. A suspended session keeps its epoch and the blocks the player has not consumed, and the server applies the
+commands of the music server to it. A `hello` with `resume` takes the session back within the grace; at its end the
+server closes the session and the music server gets a stop.
 
 The player takes the link for dead after two `heartbeat_interval_ms` without a frame (4 s with LuxDSP) and connects
 again at once, then after a pause that starts at 250 ms and doubles up to 2 s while `grace_ms` lasts, and up to 10 s
