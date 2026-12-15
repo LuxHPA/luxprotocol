@@ -532,7 +532,7 @@ The `reject` codes of the handshake:
 | Code | Cause |
 |---|---|
 | `invalid_player_id` | `player_id` breaks its rule |
-| `duplicate_player_id` | the server holds a session for this id opened by another client: another authenticated session through the proxy, or another network |
+| `duplicate_player_id` | the server holds a session for this id opened by another client: another logged-in device through the proxy, or the other side of the proxy |
 | `identity_collision` | the MAC derived from the id belongs to another id. The MAC, under which LuxDSP presents the player to LMS and Roon, is the first 6 bytes of SHA-256(`luxhpa-player-v1:` + id), multicast bit cleared, locally administered bit set |
 | `invalid_capabilities` | `capabilities` break their bounds |
 | `invalid_audio_token` | unknown session, or wrong or used token |
@@ -569,7 +569,7 @@ already holds as the same message:
 
 | Server state | Player `resume` | After `session_ready` |
 |---|---|---|
-| no open epoch | no epoch, or one the server closed | `volume` |
+| no open epoch | no epoch, or one the server closed | nothing |
 | `stop` or `flush` sent, not answered | that epoch, or none | the server sends the `stop` or `flush` again; a player that already closed the epoch answers again with its `stopped` or `flushed` |
 | `prepare` sent, `prepared` not received | another epoch, or none | the server sends `prepare` again |
 | `prepare` sent, `prepared` not received | that epoch | the player sends `prepared` again |
@@ -578,11 +578,11 @@ already holds as the same message:
 
 The server keeps the blocks sent and not consumed, at most the credit window. Commands of the music server during the
 suspension change the state the server states again, not a sequence it replays: a stop, a skip or a seek that closed
-the epoch makes the resume a `stop` or `flush` of the old epoch and a `prepare` of the new one. A duration command of
-the suspension is superseded.
+the epoch makes the resume a `stop` or `flush` of the old epoch and a `prepare` of the new one. A `pause_for` or a `skip`
+of the suspension leaves no state and is not sent; a `resume_at` leaves the epoch playing.
 
 **Takeover.** A `hello` for a `player_id` whose session is live or suspended, from the same client (the same
-authenticated session through the proxy, or the same network), takes it over: with `resume` the server suspends the
+logged-in device through the proxy, or the home network), takes it over: with `resume` the server suspends the
 live session and resumes it; without `resume` it closes it and opens a new one. From another client the server
 answers `duplicate_player_id`.
 
