@@ -29,6 +29,9 @@ public abstract partial record ControlMessage
         /// </summary>
         public required uint ProtocolVersion { get; init; }
 
+        /// <summary>The session the player resumes, or null to open a new one</summary>
+        public new SessionResume? Resume { get; init; }
+
         /// <inheritdoc />
         internal override TypeError? Validate()
         {
@@ -38,7 +41,7 @@ public abstract partial record ControlMessage
             if (!PlayerInfo.IsInfoText(this.Name))
                 return TypeError.InvalidPlayerInfo;
 
-            return this.Info.Validate() ?? this.Capabilities.Validate();
+            return this.Info.Validate() ?? this.Capabilities.Validate() ?? this.Resume?.Validate();
         }
 
         /// <inheritdoc />
@@ -52,6 +55,7 @@ public abstract partial record ControlMessage
             writer.Field("capabilities"u8, this.Capabilities);
             writer.Field("player_jiffies"u8, this.PlayerJiffies);
             writer.Field("protocol_version"u8, this.ProtocolVersion);
+            writer.Field("resume"u8, this.Resume);
             writer.WriteEndObject();
         }
     }

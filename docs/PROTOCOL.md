@@ -77,7 +77,8 @@ anywhere. The decoder refuses anything else:
 - required fields are present and not `null`; an optional field (marked `?` below) may be `null` or absent, and the
   writer sends `null`;
 - `u64` values travel as decimal strings without leading zeros (`"0"`, `"42"`), so that JavaScript keeps them exact;
-- `SessionId` and `AudioToken` are 16 bytes as exactly 32 lower-case hex digits;
+- `SessionId` and `AudioToken` are 16 bytes as exactly 32 lower-case hex digits; `ResumeToken` is 16 bytes as
+  exactly 22 characters of unpadded base64url, its two unused bits zero;
 - enums are strings, the snake_case of their names; other spellings and numbers are refused;
 - `u16`, `u32` and `i32` are JSON numbers;
 - the writer escapes `"`, `\` and characters below U+0020 (`\b \t \n \f \r`, otherwise `\u00xx` in lower-case hex) and
@@ -111,7 +112,7 @@ sequenceDiagram
 ```
 
 1. The player opens the control connection and sends `hello` first on it.
-2. The server answers `welcome` with the session and a one-time audio token, or `reject`.
+2. The server answers `welcome` with the session, a one-time audio token and the resume token, or `reject`.
 3. The player opens the audio connection and sends `attach_audio` first on it.
 4. The server answers `audio_attached` on the audio connection and `session_ready` on the control connection. The
    session is ready. `server_volume` follows once the server knows it; until then LuxPlayer takes `returns` as true.
@@ -179,6 +180,7 @@ another it closes the connections and ends, as on that `reject`.
 | `capabilities` | Capabilities | the formats the player accepts |
 | `player_jiffies` | u32 | player clock at sending |
 | `protocol_version` | u32 | 2 |
+| `resume` | SessionResume? | the session the player resumes; null opens a new one. See [Reconnection](#reconnection) |
 
 **`welcome`** (carries `session`)
 
@@ -187,8 +189,11 @@ another it closes the connections and ends, as on that `reject`.
 | `session` | SessionId | the session |
 | `audio_token` | AudioToken | for `attach_audio`; valid once |
 | `heartbeat_interval_ms` | u32 | heartbeat interval, nonzero (LuxDSP: 2000) |
-| `timeout_ms` | u32 | silence that ends the session, above the interval (LuxDSP: 10 000) |
+| `timeout_ms` | u32 | silence after which the server suspends the session, above the interval (LuxDSP: 10 000) |
 | `protocol_version` | u32 | the version of the server |
+| `resume_token` | ResumeToken | the secret a later `hello` presents in `resume` |
+| `grace_ms` | u32 | how long the server keeps the session after its connection drops, nonzero (LuxDSP: 60 000) |
+| `resumed` | bool | true when the session is the one `resume` asked for |
 
 **`reject`** (no `session`)
 
@@ -196,6 +201,15 @@ another it closes the connections and ends, as on that `reject`.
 |---|---|---|
 | `code` | RejectCode | why |
 | `message` | string | readable detail, nonempty |
+
+**SessionResume**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `token` | ResumeToken | the `resume_token` of the session |
+| `epoch` | u64? | the epoch the player has open, or null |
+| `next_sequence` | u64 | the first block of `epoch` the player has not received whole; 0 without an epoch |
+| `total_granted_bytes` | u64 | the last credit the player granted in `epoch`; 0 without an epoch |
 
 **`attach_audio`**: `audio_token` (AudioToken), the token of `welcome`.
 
@@ -211,8 +225,9 @@ the player sends `device_volume_changed`. False: the player follows the music se
 **`player_info_changed`**: `info` (PlayerInfo).
 
 **`heartbeat`**: `nonce` (u64). The server sends one at once and then one every `heartbeat_interval_ms`, with a
-growing nonce; the player answers each with the same nonce and sends its own at the same interval. Each side closes
-the session after `timeout_ms` without any message from the other.
+growing nonce; the player answers each with the same nonce and sends its own at the same interval. The server
+suspends the session after `timeout_ms` without any message from the player, the player drops the link after two
+`heartbeat_interval_ms` without a frame from the server: see [Reconnection](#reconnection).
 
 **`clock_status`**: `player_jiffies` (u32), the player clock at sending.
 
@@ -517,7 +532,7 @@ The `reject` codes of the handshake:
 | Code | Cause |
 |---|---|
 | `invalid_player_id` | `player_id` breaks its rule |
-| `duplicate_player_id` | the server still holds a session for this id |
+| `duplicate_player_id` | the server holds a session for this id opened by another client: another authenticated session through the proxy, or another network |
 | `identity_collision` | the MAC derived from the id belongs to another id. The MAC, under which LuxDSP presents the player to LMS and Roon, is the first 6 bytes of SHA-256(`luxhpa-player-v1:` + id), multicast bit cleared, locally administered bit set |
 | `invalid_capabilities` | `capabilities` break their bounds |
 | `invalid_audio_token` | unknown session, or wrong or used token |
@@ -528,8 +543,49 @@ The `reject` codes of the handshake:
 
 ## Reconnection
 
-There is no resume. A session that ends takes its token, epochs and commands with it; the player connects again
-with a new `hello` and gets a new session. LuxPlayer retries after a pause that starts at 250 ms and doubles up to
-10 s, back to 250 ms once a session is ready. It gives up on 401 or 403 at the upgrade, as `SessionRefused`, and on
-a `reject`, except `duplicate_player_id`: after a connection breaks without closing, the server holds the old
-session until `timeout_ms` of silence, and LuxPlayer retries until it ends.
+A session outlives its connections for `grace_ms`. When the control or the audio connection drops, or the server
+hears nothing for `timeout_ms`, the server suspends the session: it keeps the session, its epoch and the blocks the
+player has not consumed, and applies the commands of the music server to it. A `hello` with `resume` takes the
+session back within the grace; at its end the server closes the session and the music server gets a stop.
+
+The player takes the link for dead after two `heartbeat_interval_ms` without a frame (4 s with LuxDSP) and connects
+again at once, then after a pause that starts at 250 ms and doubles up to 2 s while `grace_ms` lasts, and up to 10 s
+after it; the pause starts over once a session is ready. It goes on playing what it buffered meanwhile.
+LuxPlayer gives up on 401 or 403 at the upgrade, as `SessionRefused`, and on a `reject`, except
+`duplicate_player_id`, which it retries.
+
+**Resume.** `hello` carries `resume` with the token of the last `welcome`, the open epoch, the first block not
+received whole and the last credit granted:
+
+- the server answers `welcome` with `resumed` true, the same `session`, the same `resume_token` and a new `audio_token`;
+  the audio connection attaches as on a new session, and `session_ready` follows;
+- the server answers `welcome` with `resumed` false and a new session when the token is unknown, the grace is over,
+  the server restarted, or the figures do not match the session: an epoch the server never prepared, a block past
+  the ones sent, a credit below the one the server holds. The player closes its epoch and starts from the new
+  session.
+
+After `resumed` true each side states again what the other may have missed, and each takes a repeated message it
+already holds as the same message:
+
+| Server state | Player `resume` | After `session_ready` |
+|---|---|---|
+| no open epoch | no epoch, or one the server closed | `volume` |
+| `stop` or `flush` sent, not answered | that epoch, or none | the server sends the `stop` or `flush` again; a player that already closed the epoch answers again with its `stopped` or `flushed` |
+| `prepare` sent, `prepared` not received | another epoch, or none | the server sends `prepare` again |
+| `prepare` sent, `prepared` not received | that epoch | the player sends `prepared` again |
+| epoch prepared | that epoch | the player sends `prepared`, `credit` and `playback_status` again; the server takes the credit, sends the blocks again from `next_sequence`, then the transport state, `volume`, and `end_of_stream` if it sent it |
+| epoch prepared, `next_sequence` before the blocks it keeps | that epoch | the server flushes the epoch and prepares a new one at the current position |
+
+The server keeps the blocks sent and not consumed, at most the credit window. Commands of the music server during the
+suspension change the state the server states again, not a sequence it replays: a stop, a skip or a seek that closed
+the epoch makes the resume a `stop` or `flush` of the old epoch and a `prepare` of the new one. A duration command of
+the suspension is superseded.
+
+**Takeover.** A `hello` for a `player_id` whose session is live or suspended, from the same client (the same
+authenticated session through the proxy, or the same network), takes it over: with `resume` the server suspends the
+live session and resumes it; without `resume` it closes it and opens a new one. From another client the server
+answers `duplicate_player_id`.
+
+**Log.** `log_lines` of a player whose link is down stay in its bounded queue, counted in `dropped` when it overflows.
+After a resume they follow the control traffic, never ahead of it; a batch the link has no room for is dropped and
+counted.

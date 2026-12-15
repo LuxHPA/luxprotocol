@@ -211,6 +211,9 @@ public sealed class WireContractTests
             HeartbeatIntervalMs = 2_000,
             TimeoutMs = 10_000,
             ProtocolVersion = ProtocolVersion.Current,
+            ResumeToken = new ResumeToken(Enumerable.Repeat((byte)0xef, 16).ToArray()),
+            GraceMs = 60_000,
+            Resumed = false,
         };
         string welcomeJson = Encoding.UTF8.GetString(Encode(welcome).AsSpan(ProtocolLimits.HeaderLength));
         Assert.Contains("\"session\":\"abababababababababababababababab\"", welcomeJson);
@@ -232,7 +235,7 @@ public sealed class WireContractTests
     {
         ControlMessage.Hello hello = Hello("versioned");
         string helloJson = Encoding.UTF8.GetString(Encode(hello).AsSpan(ProtocolLimits.HeaderLength));
-        Assert.EndsWith($",\"protocol_version\":{ProtocolVersion.Current}}}", helloJson);
+        Assert.EndsWith($",\"protocol_version\":{ProtocolVersion.Current},\"resume\":null}}", helloJson);
         Assert.Equal<ControlMessage>(hello, DecodeControl(Encoding.UTF8.GetBytes(helloJson)));
         Assert.Equal(ProtocolError.InvalidControl,
             DecodeControlError(Encoding.UTF8.GetBytes(helloJson.Replace($",\"protocol_version\":{ProtocolVersion.Current}", string.Empty))));
@@ -244,15 +247,71 @@ public sealed class WireContractTests
             HeartbeatIntervalMs = 2_000,
             TimeoutMs = 10_000,
             ProtocolVersion = 7,
+            ResumeToken = new ResumeToken(Enumerable.Repeat((byte)3, 16).ToArray()),
+            GraceMs = 60_000,
+            Resumed = false,
         };
         string welcomeJson = Encoding.UTF8.GetString(Encode(welcome).AsSpan(ProtocolLimits.HeaderLength));
-        Assert.EndsWith(",\"protocol_version\":7}", welcomeJson);
+        Assert.Contains(",\"protocol_version\":7,", welcomeJson);
         Assert.Equal<ControlMessage>(welcome, DecodeControl(Encoding.UTF8.GetBytes(welcomeJson)));
         Assert.Equal(ProtocolError.InvalidControl,
             DecodeControlError(Encoding.UTF8.GetBytes(welcomeJson.Replace(",\"protocol_version\":7", string.Empty))));
         Assert.DoesNotContain("audio_port", welcomeJson);
         Assert.Equal(ProtocolError.InvalidControl,
             DecodeControlError(Encoding.UTF8.GetBytes(welcomeJson.Replace(",\"protocol_version\":7", ",\"audio_port\":8792,\"protocol_version\":7"))));
+    }
+
+    /// <summary>
+    /// The <c>welcome</c> gives the resume token and the grace, and a <c>hello</c> presents them back with what the
+    /// player holds of its open epoch. The token is 16 bytes in canonical unpadded base64url, the grace is above zero, and
+    /// a resume without an epoch carries no figures of one
+    /// </summary>
+    [Fact]
+    public void HandshakeResumesASession()
+    {
+        ResumeToken token = new ResumeToken(Enumerable.Range(0, 16).Select(value => (byte)(value * 17)).ToArray());
+        ControlMessage.Welcome welcome = new ControlMessage.Welcome
+        {
+            Session = Session(1),
+            AudioToken = Token(2),
+            HeartbeatIntervalMs = 2_000,
+            TimeoutMs = 10_000,
+            ProtocolVersion = ProtocolVersion.Current,
+            ResumeToken = token,
+            GraceMs = 60_000,
+            Resumed = true,
+        };
+        string welcomeJson = Encoding.UTF8.GetString(Encode(welcome).AsSpan(ProtocolLimits.HeaderLength));
+        Assert.EndsWith(",\"resume_token\":\"ABEiM0RVZneImaq7zN3u_w\",\"grace_ms\":60000,\"resumed\":true}", welcomeJson);
+        Assert.Equal("ABEiM0RVZneImaq7zN3u_w", token.ToString());
+        Assert.Equal<ControlMessage>(welcome, DecodeControl(Encoding.UTF8.GetBytes(welcomeJson)));
+        Assert.Equal(ProtocolError.InvalidMessage, DecodeControlError(Encoding.UTF8.GetBytes(welcomeJson.Replace("60000", "0"))));
+        Assert.Equal(ProtocolError.InvalidControl,
+            DecodeControlError(Encoding.UTF8.GetBytes(welcomeJson.Replace(",\"resumed\":true", string.Empty))));
+
+        ControlMessage.Hello hello = Hello("resuming") with
+        {
+            Resume = new SessionResume { Token = token, Epoch = 7, NextSequence = 12, TotalGrantedBytes = 4_194_304 },
+        };
+        string helloJson = Encoding.UTF8.GetString(Encode(hello).AsSpan(ProtocolLimits.HeaderLength));
+        Assert.EndsWith(
+            ",\"resume\":{\"token\":\"ABEiM0RVZneImaq7zN3u_w\",\"epoch\":\"7\",\"next_sequence\":\"12\",\"total_granted_bytes\":\"4194304\"}}",
+            helloJson);
+        Assert.Equal<ControlMessage>(hello, DecodeControl(Encoding.UTF8.GetBytes(helloJson)));
+        // The last character of 16 bytes carries two unused bits: only the spelling with them zero is read
+        Assert.Equal(ProtocolError.InvalidControl, DecodeControlError(Encoding.UTF8.GetBytes(helloJson.Replace("u_w\"", "u_x\""))));
+        Assert.Equal(ProtocolError.InvalidControl, DecodeControlError(Encoding.UTF8.GetBytes(helloJson.Replace("u_w\"", "u_w=\""))));
+        Assert.Equal(ProtocolError.InvalidControl, DecodeControlError(Encoding.UTF8.GetBytes(helloJson.Replace("u_w\"", "u/w\""))));
+
+        ControlMessage.Hello idle = hello with
+        {
+            Resume = new SessionResume { Token = token, Epoch = null, NextSequence = 0, TotalGrantedBytes = 0 },
+        };
+        string idleJson = Encoding.UTF8.GetString(Encode(idle).AsSpan(ProtocolLimits.HeaderLength));
+        Assert.Contains("\"epoch\":null", idleJson);
+        Assert.Equal<ControlMessage>(idle, DecodeControl(Encoding.UTF8.GetBytes(idleJson)));
+        Assert.Equal(ProtocolError.InvalidMessage,
+            DecodeControlError(Encoding.UTF8.GetBytes(idleJson.Replace("\"next_sequence\":\"0\"", "\"next_sequence\":\"1\""))));
     }
 
     /// <summary>

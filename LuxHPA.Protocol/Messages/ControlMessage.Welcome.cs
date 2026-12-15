@@ -17,16 +17,25 @@ public abstract partial record ControlMessage
         /// <summary>Interval of <see cref="Heartbeat"/>, in milliseconds</summary>
         public required uint HeartbeatIntervalMs { get; init; }
 
-        /// <summary>Silence after which the session closes, in milliseconds, above the interval</summary>
+        /// <summary>Silence after which the server suspends the session, in milliseconds, above the interval</summary>
         public required uint TimeoutMs { get; init; }
 
         /// <summary>The <see cref="LuxHPA.Protocol.ProtocolVersion"/> the server speaks</summary>
         public required uint ProtocolVersion { get; init; }
 
+        /// <summary>The secret a later <see cref="Hello.Resume"/> presents to resume the session</summary>
+        public required ResumeToken ResumeToken { get; init; }
+
+        /// <summary>How long the server keeps the session after the connection drops, in milliseconds, above zero</summary>
+        public required uint GraceMs { get; init; }
+
+        /// <summary>The session is the one the <see cref="Hello.Resume"/> asked for</summary>
+        public required bool Resumed { get; init; }
+
         /// <inheritdoc />
         internal override TypeError? Validate()
         {
-            if (this.HeartbeatIntervalMs == 0 || this.TimeoutMs <= this.HeartbeatIntervalMs)
+            if (this.HeartbeatIntervalMs == 0 || this.TimeoutMs <= this.HeartbeatIntervalMs || this.GraceMs == 0)
                 return TypeError.InvalidHandshake;
 
             return null;
@@ -42,6 +51,9 @@ public abstract partial record ControlMessage
             writer.Field("heartbeat_interval_ms"u8, this.HeartbeatIntervalMs);
             writer.Field("timeout_ms"u8, this.TimeoutMs);
             writer.Field("protocol_version"u8, this.ProtocolVersion);
+            writer.Field("resume_token"u8, this.ResumeToken);
+            writer.Field("grace_ms"u8, this.GraceMs);
+            writer.Field("resumed"u8, this.Resumed);
             writer.WriteEndObject();
         }
     }

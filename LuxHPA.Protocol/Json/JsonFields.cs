@@ -129,6 +129,16 @@ internal static class JsonFields
         value.Write(writer);
     }
 
+    /// <summary>Writes a resume token field as 22 base64url characters</summary>
+    /// <param name="writer">The writer</param>
+    /// <param name="name">The field name</param>
+    /// <param name="value">The token</param>
+    public static void Field(this Utf8JsonWriter writer, ReadOnlySpan<byte> name, ResumeToken value)
+    {
+        writer.WritePropertyName(name);
+        value.Write(writer);
+    }
+
     /// <summary>Writes an optional string field with the escaping of <see cref="WireString"/></summary>
     /// <param name="writer">The writer</param>
     /// <param name="name">The field name</param>
