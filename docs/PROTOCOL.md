@@ -561,8 +561,8 @@ received whole and the last credit granted:
   the audio connection attaches as on a new session, and `session_ready` follows;
 - the server answers `welcome` with `resumed` false and a new session when the token is unknown, the grace is over,
   the server restarted, or the figures do not match the session: an epoch the server never prepared, a block past
-  the ones sent, a credit below the one the server holds. The player closes its epoch and starts from the new
-  session.
+  the ones sent or before the ones it keeps, a credit below the one the server holds. The player closes its epoch and
+  starts from the new session.
 
 After `resumed` true each side states again what the other may have missed, and each takes a repeated message it
 already holds as the same message:
@@ -574,7 +574,6 @@ already holds as the same message:
 | `prepare` sent, `prepared` not received | another epoch, or none | the server sends `prepare` again |
 | `prepare` sent, `prepared` not received | that epoch | the player sends `prepared` again |
 | epoch prepared | that epoch | the player sends `prepared`, `credit` and `playback_status` again; the server takes the credit, sends the blocks again from `next_sequence`, then the transport state, `volume`, and `end_of_stream` if it sent it |
-| epoch prepared, `next_sequence` before the blocks it keeps | that epoch | the server flushes the epoch and prepares a new one at the current position |
 
 The server keeps the blocks sent and not consumed, at most the credit window. Commands of the music server during the
 suspension change the state the server states again, not a sequence it replays: a stop, a skip or a seek that closed
