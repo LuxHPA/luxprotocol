@@ -1,4 +1,4 @@
-# LuxHPA protocol
+# Lux protocol
 
 The protocol between LuxDSP, the server, and its players. A player receives a bit-perfect PCM or DSD stream, or an
 Opus stream, plays it on its device and reports its state back. `LuxHPA.Protocol` implements it; this page is enough

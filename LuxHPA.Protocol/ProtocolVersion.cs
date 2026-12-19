@@ -4,7 +4,7 @@
 namespace LuxHPA.Protocol;
 
 /// <summary>
-/// Version of the LuxHPA wire contract, exchanged in the handshake
+/// Version of the Lux wire contract, exchanged in the handshake
 /// </summary>
 /// <remarks>
 /// The player sends its version in <see cref="Messages.ControlMessage.Hello"/> and the server sends its own in

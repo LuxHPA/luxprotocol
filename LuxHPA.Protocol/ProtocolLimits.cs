@@ -4,7 +4,7 @@
 namespace LuxHPA.Protocol;
 
 /// <summary>
-/// Sizes and bounds of the LuxHPA wire contract
+/// Sizes and bounds of the Lux wire contract
 /// </summary>
 /// <remarks>
 /// A player opens two binary WebSocket connections to the server, at <see cref="PlayerPaths.Control"/> and

@@ -1,10 +1,10 @@
 # LuxProtocol
 
-The protocol between LuxDSP, the server of [LuxHPA](https://luxhpa.github.io), and its players, with its .NET
+The protocol between LuxDSP, the server of [Lux High Precision Audio](https://luxhpa.github.io), and its players, with its .NET
 library `LuxHPA.Protocol`. LuxDSP, LuxPlayer and LuxDroid build on it, so the server and every player speak the
 same contract.
 
-To download, install and use LuxHPA, see [luxhpa.github.io](https://luxhpa.github.io). The protocol is specified in
+To download, install and use Lux, see [luxhpa.github.io](https://luxhpa.github.io). The protocol is specified in
 [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Build
