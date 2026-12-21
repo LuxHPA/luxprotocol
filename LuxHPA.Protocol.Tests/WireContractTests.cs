@@ -1195,6 +1195,9 @@ public sealed class WireContractTests
         Assert.Equal(answer, DiscoverAnswer.Read(Encoding.UTF8.GetBytes(json)));
         Assert.Equal(answer with { Address = null },
             DiscoverAnswer.Read("{\"port\":8790,\"name\":\"studio\",\"protocol_version\":3,\"type\":\"luxdsp\",\"future\":{}}"u8));
+        Assert.Equal(
+            $"{{\"type\":\"luxdsp\",\"name\":\"studio\",\"protocol_version\":{ProtocolVersion.Current},\"port\":8790}}",
+            Encoding.UTF8.GetString((answer with { Address = null }).ToBytes()));
         string[] ignored =
         [
             "",

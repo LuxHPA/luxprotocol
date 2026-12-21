@@ -101,7 +101,9 @@ public sealed record DiscoverAnswer(string Name, uint ProtocolVersion, string? A
             writer.WriteString("type"u8, "luxdsp"u8);
             writer.Field("name"u8, this.Name);
             writer.Field("protocol_version"u8, this.ProtocolVersion);
-            writer.Field("address"u8, this.Address);
+            // A server that listens on every address leaves the field out
+            if (this.Address is not null)
+                writer.Field("address"u8, this.Address);
             writer.Field("port"u8, this.Port);
             writer.WriteEndObject();
         }
