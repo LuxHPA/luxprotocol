@@ -20,11 +20,13 @@ public sealed record PlayerInfo : IJsonWritable
     /// <summary>The system the player runs on</summary>
     public required PlayerPlatform Platform { get; init; }
 
-    /// <summary>The options the output runs with</summary>
-    public required StartOptions Options { get; init; }
+    /// <summary>
+    /// The options the output runs with; null for a player the server configures until a configuration applies
+    /// </summary>
+    public StartOptions? Options { get; init; }
 
-    /// <summary>The output device</summary>
-    public required DeviceInfo Device { get; init; }
+    /// <summary>The output device; null for a player the server configures until a configuration applies</summary>
+    public DeviceInfo? Device { get; init; }
 
     /// <summary>Checks the bounds of every string and list</summary>
     /// <returns><see langword="null"/>, or <see cref="TypeError.InvalidPlayerInfo"/> for any failure</returns>
@@ -33,54 +35,27 @@ public sealed record PlayerInfo : IJsonWritable
         bool textsValid = IsInfoText(this.Version.Version)
                           && IsInfoText(this.Platform.Os)
                           && IsInfoText(this.Platform.Arch)
-                          && IsInfoText(this.Device.Id)
-                          && IsOptionalInfoText(this.Device.Backend.Provider)
                           && IsOptionalInfoText(this.Platform.OsVersion)
                           && IsOptionalInfoText(this.Platform.HostName)
-                          && IsOptionalInfoText(this.Options.Mixer)
-                          && IsOptionalInfoText(this.Device.Name)
-                          && IsOptionalInfoText(this.Device.QueryError);
+                          && IsOptionalInfoText(this.Options?.Mixer);
         if (!textsValid)
             return TypeError.InvalidPlayerInfo;
 
-        ValueList<uint>? rates = this.Options.RatesHz;
+        ValueList<uint>? rates = this.Options?.RatesHz;
         if (rates is not null && (rates.Count == 0 || !AreInfoRates(rates)))
             return TypeError.InvalidPlayerInfo;
 
-        AppliedBuffer? applied = this.Device.Applied;
-        if (applied is not null && applied.SampleRateHz == 0)
-            return TypeError.InvalidPlayerInfo;
-
-        DeviceCapabilities? device = this.Device.Capabilities;
-        if (device is null)
+        if (this.Device is not { } device)
             return null;
 
-        if (device.Pcm.Count + device.NativeDsd.Count + device.Dop.Count > ProtocolLimits.MaxInfoEntries)
+        if (!IsInfoText(device.Id) || !IsOptionalInfoText(device.Backend.Provider) || !IsOptionalInfoText(device.Name)
+            || !IsOptionalInfoText(device.QueryError))
             return TypeError.InvalidPlayerInfo;
 
-        foreach (PcmSupport pcm in device.Pcm)
-        {
-            if (!AreInfoRates(pcm.RatesHz))
-                return TypeError.InvalidPlayerInfo;
+        if (device.Applied is { SampleRateHz: 0 })
+            return TypeError.InvalidPlayerInfo;
 
-            RateRange? range = pcm.Range;
-            if (range is not null && (range.MinHz == 0 || range.MinHz > range.MaxHz))
-                return TypeError.InvalidPlayerInfo;
-        }
-
-        foreach (NativeDsdSupport dsd in device.NativeDsd)
-        {
-            if (!AreInfoRates(dsd.BitRatesHz))
-                return TypeError.InvalidPlayerInfo;
-        }
-
-        foreach (DopSupport dop in device.Dop)
-        {
-            if (!AreInfoRates(dop.BitRatesHz))
-                return TypeError.InvalidPlayerInfo;
-        }
-
-        return null;
+        return device.Capabilities is null || device.Capabilities.IsWithinBounds() ? null : TypeError.InvalidPlayerInfo;
     }
 
     /// <summary>
@@ -110,7 +85,7 @@ public sealed record PlayerInfo : IJsonWritable
     /// <summary>Whether a list holds at most <see cref="ProtocolLimits.MaxInfoRates"/> nonzero rates</summary>
     /// <param name="rates">The rates</param>
     /// <returns>Whether the list is within the bounds</returns>
-    private static bool AreInfoRates(ValueList<uint> rates) =>
+    internal static bool AreInfoRates(ValueList<uint> rates) =>
         rates.Count <= ProtocolLimits.MaxInfoRates && !rates.AsSpan().Contains(0u);
 
     /// <inheritdoc />
@@ -360,6 +335,41 @@ public sealed record DeviceCapabilities : IJsonWritable
     /// <summary>Whether the device carries DSD natively or over PCM</summary>
     /// <returns>Whether any native DSD word or DoP carrier is declared</returns>
     public bool HasDsd() => this.NativeDsd.Count > 0 || this.Dop.Count > 0;
+
+    /// <summary>
+    /// Whether the entries are at most <see cref="ProtocolLimits.MaxInfoEntries"/> together, each with rates within
+    /// the bounds and each range nonzero and ordered
+    /// </summary>
+    /// <returns>Whether the capabilities are within the bounds</returns>
+    internal bool IsWithinBounds()
+    {
+        if (this.Pcm.Count + this.NativeDsd.Count + this.Dop.Count > ProtocolLimits.MaxInfoEntries)
+            return false;
+
+        foreach (PcmSupport pcm in this.Pcm)
+        {
+            if (!PlayerInfo.AreInfoRates(pcm.RatesHz))
+                return false;
+
+            RateRange? range = pcm.Range;
+            if (range is not null && (range.MinHz == 0 || range.MinHz > range.MaxHz))
+                return false;
+        }
+
+        foreach (NativeDsdSupport dsd in this.NativeDsd)
+        {
+            if (!PlayerInfo.AreInfoRates(dsd.BitRatesHz))
+                return false;
+        }
+
+        foreach (DopSupport dop in this.Dop)
+        {
+            if (!PlayerInfo.AreInfoRates(dop.BitRatesHz))
+                return false;
+        }
+
+        return true;
+    }
 
     /// <inheritdoc />
     void IJsonWritable.Write(Utf8JsonWriter writer)

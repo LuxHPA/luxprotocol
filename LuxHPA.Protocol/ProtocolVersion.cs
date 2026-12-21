@@ -14,5 +14,5 @@ namespace LuxHPA.Protocol;
 public static class ProtocolVersion
 {
     /// <summary>The version this build of the contract speaks</summary>
-    public const uint Current = 2;
+    public const uint Current = 3;
 }

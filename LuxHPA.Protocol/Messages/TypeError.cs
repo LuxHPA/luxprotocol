@@ -20,6 +20,12 @@ public enum TypeError
     /// <summary>A zero command id, or a <see cref="ControlMessage.ControlResult"/> whose fields do not match its phase</summary>
     InvalidCommand,
 
+    /// <summary>
+    /// A device list, device reference or hardware volume control out of its bounds, or a device list over
+    /// <see cref="ProtocolLimits.MaxDeviceList"/>
+    /// </summary>
+    InvalidDevice,
+
     /// <summary>A zero epoch</summary>
     InvalidEpoch,
 
@@ -35,11 +41,22 @@ public enum TypeError
     /// <summary>A log request, line or batch out of its bounds</summary>
     InvalidLog,
 
+    /// <summary>
+    /// An output configuration out of its bounds, or an answer to it whose code and message do not match its result
+    /// </summary>
+    InvalidOutputConfig,
+
     /// <summary>An invalid player id</summary>
     InvalidPlayerId,
 
-    /// <summary>Player information out of its bounds</summary>
+    /// <summary>
+    /// Player information out of its bounds, or a <see cref="ControlMessage.Hello"/> whose name and information do not
+    /// match its <see cref="ConfigSource"/>
+    /// </summary>
     InvalidPlayerInfo,
+
+    /// <summary>A zero request id of a device or output configuration request</summary>
+    InvalidRequest,
 
     /// <summary>
     /// A gain outside <c>0..=65536</c>, a neutral volume outside <c>0..=100</c>, a fixed volume below unity or
@@ -62,12 +79,15 @@ public static class TypeErrorExtensions
         TypeError.InvalidAlignment => "audio units are not byte-aligned",
         TypeError.InvalidCapabilities => "capability list or payload limit is invalid",
         TypeError.InvalidCommand => "control command id or result is invalid",
+        TypeError.InvalidDevice => "device list, device or volume control is out of bounds",
         TypeError.InvalidEpoch => "stream epoch must be nonzero",
         TypeError.InvalidFormat => "audio format is invalid or unsupported",
         TypeError.InvalidHandshake => "handshake timing is invalid",
         TypeError.InvalidLog => "log request, line, or batch is invalid",
+        TypeError.InvalidOutputConfig => "output configuration or its answer is invalid",
         TypeError.InvalidPlayerId => "player id is invalid",
-        TypeError.InvalidPlayerInfo => "player information is out of bounds",
+        TypeError.InvalidPlayerInfo => "player information is out of bounds or does not match its configuration source",
+        TypeError.InvalidRequest => "request id must be nonzero",
         TypeError.InvalidVolume => "volume gain, neutral volume or device steps outside their range",
         _ => throw new ArgumentOutOfRangeException(nameof(error)),
     };

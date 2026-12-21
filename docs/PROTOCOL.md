@@ -4,7 +4,7 @@ The protocol between LuxDSP, the server, and its players. A player receives a bi
 Opus stream, plays it on its device and reports its state back. `LuxHPA.Protocol` implements it; this page is enough
 to write a player in another language.
 
-Protocol version: **2**.
+Protocol version: **3**.
 
 ## Connections
 
@@ -116,6 +116,10 @@ sequenceDiagram
 3. The player opens the audio connection and sends `attach_audio` first on it.
 4. The server answers `audio_attached` on the audio connection and `session_ready` on the control connection. The
    session is ready. `server_volume` follows once the server knows it; until then LuxPlayer takes `returns` as true.
+5. A player the server configures, with a configuration saved on the server, gets `set_output_config` before any other
+   message, then `set_log_level`. It answers `output_config_applied` and, with `applied`, `capabilities_changed` and
+   `player_info_changed`. A player without a configuration gets only `set_log_level`. See
+   [Output configuration](#output-configuration).
 
 The server waits `timeout_ms` for the first frame of each connection and for the audio connection to attach.
 LuxPlayer waits 10 s for each answer and answers the `heartbeat` that may arrive before `session_ready`.
@@ -167,6 +171,13 @@ another it closes the connections and ends, as on that `reject`.
 | `log_lines` | player → server | the lines the player logged, unsolicited |
 | `set_log_level` | server → player | sets the log level |
 | `log_level_applied` | player → server | answers `set_log_level` |
+| `list_devices` | server → player | asks for the devices |
+| `devices` | player → server | answers `list_devices` |
+| `query_device` | server → player | asks what a device takes |
+| `device_queried` | player → server | answers `query_device` |
+| `set_output_config` | server → player | gives the output configuration |
+| `output_config_applied` | player → server | answers `set_output_config` |
+| `device_absent` | player → server | the configured device is missing when the player needs it |
 
 ### Handshake messages
 
@@ -175,12 +186,17 @@ another it closes the connections and ends, as on that `reject`.
 | Field | Type | Meaning |
 |---|---|---|
 | `player_id` | string | stable id: 1 to 128 ASCII letters, digits, `.`, `_`, `-` |
-| `name` | string | 1 to 256 UTF-8 bytes, no control characters |
+| `config_source` | ConfigSource | `player`: the player configures itself; `server`: the server configures it |
+| `name` | string? | with `player`, 1 to 256 UTF-8 bytes, no control characters; with `server`, absent: the server keeps the name |
 | `info` | PlayerInfo | what the player is and how its output is set up |
-| `capabilities` | Capabilities | the formats the player accepts |
+| `capabilities` | Capabilities? | the formats the player accepts |
 | `player_jiffies` | u32 | player clock at sending |
-| `protocol_version` | u32 | 2 |
+| `protocol_version` | u32 | 3 |
 | `resume` | SessionResume? | the session the player resumes; null opens a new one. See [Reconnection](#reconnection) |
+
+With `config_source` `player`, `info.options`, `info.device` and `capabilities` are required. With `server` they are
+absent on a new session and present on the resume of a session where a configuration applies; the server keeps what it
+holds when they are absent.
 
 **`welcome`** (carries `session`)
 
@@ -222,7 +238,7 @@ the player sends `device_volume_changed`. False: the player follows the music se
 
 **`capabilities_changed`**: `capabilities` (Capabilities). The server prepares only formats the player declares now.
 
-**`player_info_changed`**: `info` (PlayerInfo).
+**`player_info_changed`**: `info` (PlayerInfo), with `options` and `device`.
 
 **`heartbeat`**: `nonce` (u64). The server sends one at once and then one every `heartbeat_interval_ms`, with a
 growing nonce; the player answers each with the same nonce and sends its own at the same interval. The server
@@ -380,6 +396,57 @@ written, without a request.
 
 **`set_log_level`**, **`log_level_applied`**: `request_id` (u64, nonzero), `level` (LogLevel).
 
+### Output configuration
+
+A player with `config_source` `server` takes its output from the server. Each request carries a `request_id` (u64,
+nonzero) chosen by the server, and its answer carries it back. A player with `config_source` `player` answers each of
+the three requests with `output_config_applied` `rejected` and `not_configurable`; LuxDSP does not send them to it.
+
+**`list_devices`**: `request_id`.
+
+**`devices`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `request_id` | u64 | the one of the request |
+| `backends` | [OutputBackend] | the native backends of the build of the player, each once, without `stdout` |
+| `devices` | [ListedDevice] | the devices, at most 128 |
+| `error` | string? | why the list is empty, when the player could not read it |
+
+The devices count at most 30 720 bytes together: the UTF-8 bytes of the texts of each device plus 96, and of each of
+its controls plus 48. A player with more devices sends the ones that fit and logs the rest.
+
+**`query_device`**: `request_id`; `device` (DeviceRef).
+
+**`device_queried`**: `request_id`; `device` (DeviceRef); `capabilities` (DeviceCapabilities?), null when the read
+failed; `hardware_volume` (bool), whether the device has the control that hardware volume drives; `error` (string?).
+A player asked for the device it has open answers with its last read, without opening it.
+
+**`set_output_config`**: `request_id`; `config` (OutputConfig).
+
+**`output_config_applied`**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `request_id` | u64 | the one of the request |
+| `result` | ConfigResult | `applied`, `rejected` or `device_absent` |
+| `code` | ConfigError? | why, exactly with `rejected` |
+| `message` | string? | readable detail, nonempty, exactly with `rejected` |
+
+- `applied`: the player plays with the configuration and declares next, in the same session or in the one it
+  reconnects with at once, `capabilities_changed` and `player_info_changed`.
+- `rejected`: the player stays as it was.
+- `device_absent`: the device is not in the list of the player, or the default device of the system does not open. The
+  player keeps the configuration, declares no formats and waits for the device. It comes only at the start of a
+  session; a configuration given later with a missing device is `rejected` with `device_unreadable`.
+
+**`device_absent`**: `device` (DeviceRef). The player sends it, unasked, when the configured device is missing at a
+`prepare`, and answers that `prepare` with `prepare_failed` and `device_open_failed`. When the device returns, the
+player declares it with `capabilities_changed` and `player_info_changed`.
+
+The server sends `prepare` only to a player that declared its formats; a player without formats answers it with
+`prepare_failed` and `unsupported_format`.
+
 ## Records
 
 **AudioFormat**, tagged by `format`:
@@ -397,7 +464,7 @@ PCM sample has `slot_bits` 16, 24 or 32 and `valid_bits` from 16 to `slot_bits`;
 **Capabilities**: `formats` [AudioFormat], 1 to 64 without duplicates; `max_audio_payload` u32, the largest audio
 data per block the player takes, 1 to 262 144.
 
-**PlayerInfo**: `version`, `platform`, `options`, `device`. Its strings are at most 256 UTF-8 bytes without control
+**PlayerInfo**: `version`, `platform`, `options`?, `device`?. Its strings are at most 256 UTF-8 bytes without control
 characters; the required ones are nonempty. Rate lists hold at most 64 nonzero rates; a device declares at most 64
 PCM, native DSD and DoP entries together.
 
@@ -430,6 +497,50 @@ sample to its presentation at the DAC.
 null is minus infinity), `muted` bool; `steps` with `left`, `right`, `minimum`, `maximum` i32 (steps within the
 range), `muted` bool.
 
+**OutputConfig**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `device` | DeviceRef | the device; `stdout` without `id` writes to the standard output |
+| `volume` | VolumeControl | who applies the volume |
+| `mixer` | MixerChoice? | the hardware volume control, with `hardware` on ALSA or ASIO |
+| `dsd` | DsdChoice? | the DSD output; null plays no DSD |
+| `access` | DeviceAccess | |
+| `max_rate_hz` | u32? | nonzero: the standard rates up to it; not with `rates_hz` |
+| `rates_hz` | [u32]? | 1 to 20 nonzero rates; not with `max_rate_hz` |
+| `output_buffer_kib` | u32? | the output buffer of the player; null takes its default |
+| `device_buffer` | BufferRequest? | |
+| `device_period` | PeriodRequest? | |
+| `pcm_sample` | DeviceSample? | the sample the player is limited to |
+| `io` | OutputIo? | |
+| `alsa_double_open` | bool | ALSA opens the device twice |
+| `alsa_pcm_bridge` | bool | ALSA opens PCM at 44.1 kHz on a switch to native DSD |
+| `realtime_priority` | u32? | of the output thread |
+| `rate_change_delay_ms` | u32 | pause after a rate change |
+| `dsd_switch_delay_ms` | u32 | pause after a switch between PCM and DSD |
+| `idle_close_seconds` | u32? | idle time after which the output closes; null keeps it open |
+
+Whether the fields fit together, and fit the backend, is the player's to check: a configuration it cannot play is
+`rejected` with `invalid_value`. The DSD outputs of each backend:
+
+| Backend | DsdChoice |
+|---|---|
+| ALSA | all |
+| WASAPI | `dop`, `dop24`, with exclusive access |
+| ASIO | `dop`, `native` |
+| CoreAudio | `dop` |
+| OSS | `dop` |
+| stdout | `dop`, `u8`, `u16le`, `u32le` |
+
+**DeviceRef**: `backend` OutputBackend; `id` string?, the stable id of the device list; null is the default device of
+the system for the backend.
+
+**ListedDevice**: `backend` OutputBackend; `id` string; `name` string; `description` string?, for ALSA the readable
+name of the device; `mixers` [MixerChoice], at most 32: the controls of the ALSA card, or the WASAPI endpoints of the
+DAC of an ASIO driver; empty for the other backends.
+
+**MixerChoice**: `name` string; `index` u32?, of an ALSA control; `id` string?, of a WASAPI endpoint.
+
 **LogLine**: `player_jiffies` u32, when the line was logged; `level` LogLevel; `component` string (1 to 32 bytes);
 `message` string (1 to 4096 bytes); no control characters.
 
@@ -454,6 +565,10 @@ range), `muted` bool.
 | DeviceAccess | `shared`, `exclusive` |
 | VolumeControl | `software`, `hardware`, `fixed` |
 | OutputIo | `auto`, `read_write`, `memory_mapped` |
+| ConfigSource | `player`, `server` |
+| DsdChoice | `dop`, `dop24`, `dop24_3`, `native`, `u8`, `u16le`, `u16be`, `u32le`, `u32be` |
+| ConfigResult | `applied`, `rejected`, `device_absent` |
+| ConfigError | `invalid_value`, `backend_unavailable`, `mixer_absent`, `device_unreadable`, `no_formats`, `not_configurable` |
 
 ## The stream
 
@@ -596,3 +711,21 @@ answers `duplicate_player_id`.
 **Log.** `log_lines` of a player whose link is down stay in its bounded queue, counted in `dropped` when it overflows.
 After a resume they follow the control traffic, never ahead of it; a batch the link has no room for is dropped and
 counted.
+
+## Discovery
+
+A player without a server address finds LuxDSP on its network over UDP on port 8790, IPv4. It sends the datagram
+`{"type":"discover"}`, UTF-8 JSON, to the broadcast address of each active IPv4 interface and to `255.255.255.255`.
+LuxDSP answers the sender with one datagram:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `type` | string | `"luxdsp"` |
+| `name` | string | the host name of the server |
+| `protocol_version` | u32 | the version the server speaks |
+| `address` | string? | the IP address the server listens on, when it listens on one; absent when it listens on every address |
+| `port` | u16 | the HTTP port of the server |
+
+The player connects to `ws://address:port/player/control`, with `address`, or the source of the answer when absent.
+A datagram that is not JSON, or lacks these fields, is ignored. `LuxHPA.Protocol.Discovery` reads and writes both
+datagrams.

@@ -25,6 +25,12 @@ namespace LuxHPA.Protocol.Messages;
 /// <see cref="Credit"/>. The server then sends <see cref="Start"/> and the audio blocks within the credit, and ends the
 /// epoch with <see cref="EndOfStream"/>. The player reports its state with <see cref="PlaybackStatus"/>.
 /// </para>
+/// <para>
+/// A player the server configures says so in <see cref="Hello"/>, without formats or device. The server lists its
+/// devices with <see cref="ListDevices"/>, reads one with <see cref="QueryDevice"/> and gives it its output with
+/// <see cref="SetOutputConfig"/>; the player then declares its formats and its device with
+/// <see cref="CapabilitiesChanged"/> and <see cref="PlayerInfoChanged"/>.
+/// </para>
 /// </remarks>
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
 [JsonDerivedType(typeof(Hello), "hello")]
@@ -63,6 +69,13 @@ namespace LuxHPA.Protocol.Messages;
 [JsonDerivedType(typeof(LogLines), "log_lines")]
 [JsonDerivedType(typeof(SetLogLevel), "set_log_level")]
 [JsonDerivedType(typeof(LogLevelApplied), "log_level_applied")]
+[JsonDerivedType(typeof(ListDevices), "list_devices")]
+[JsonDerivedType(typeof(Devices), "devices")]
+[JsonDerivedType(typeof(QueryDevice), "query_device")]
+[JsonDerivedType(typeof(DeviceQueried), "device_queried")]
+[JsonDerivedType(typeof(SetOutputConfig), "set_output_config")]
+[JsonDerivedType(typeof(OutputConfigApplied), "output_config_applied")]
+[JsonDerivedType(typeof(DeviceAbsent), "device_absent")]
 public abstract partial record ControlMessage : IJsonWritable
 {
     #region Constructor
@@ -105,6 +118,11 @@ public abstract partial record ControlMessage : IJsonWritable
     /// <param name="request">The request id</param>
     /// <returns><see langword="null"/>, or <see cref="TypeError.InvalidLog"/></returns>
     private static TypeError? RequireRequest(WireU64 request) => request.Value == 0 ? TypeError.InvalidLog : null;
+
+    /// <summary>The rule of every request id of a device or output configuration request: nonzero</summary>
+    /// <param name="request">The request id</param>
+    /// <returns><see langword="null"/>, or <see cref="TypeError.InvalidRequest"/></returns>
+    private static TypeError? RequireOutputRequest(WireU64 request) => request.Value == 0 ? TypeError.InvalidRequest : null;
 
     /// <summary>The rule of every command id: nonzero</summary>
     /// <param name="command">The command id</param>

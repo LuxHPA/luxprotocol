@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using LuxHPA.Protocol.Discovery;
 using LuxHPA.Protocol.Flow;
 using LuxHPA.Protocol.Framing;
 using LuxHPA.Protocol.Identity;
@@ -318,12 +319,12 @@ public sealed class WireContractTests
     }
 
     /// <summary>
-    /// The protocol is version 2, and the two connections of a player have fixed paths on the HTTP port
+    /// The protocol is version 3, and the two connections of a player have fixed paths on the HTTP port
     /// </summary>
     [Fact]
-    public void VersionTwoNamesThePlayerPaths()
+    public void VersionThreeNamesThePlayerPaths()
     {
-        Assert.Equal(2u, ProtocolVersion.Current);
+        Assert.Equal(3u, ProtocolVersion.Current);
         Assert.Equal("/player/control", PlayerPaths.Control);
         Assert.Equal("/player/audio", PlayerPaths.Audio);
     }
@@ -989,6 +990,228 @@ public sealed class WireContractTests
         }
     }
 
+    /// <summary>
+    /// A player the server configures says so in <c>hello</c>, which carries no name, options, device or formats, and
+    /// declares them on the resume of a session where its configuration applies. A <c>hello</c> of version 2, which
+    /// has no configuration source, is still read for its preview
+    /// </summary>
+    [Fact]
+    public async Task HelloCarriesItsConfigurationSource()
+    {
+        PlayerInfo info = Info();
+        ControlMessage.Hello configured = Hello("configured") with
+        {
+            ConfigSource = ConfigSource.Server,
+            Name = null,
+            Info = info with { Options = null, Device = null },
+            Capabilities = null,
+        };
+        string json = Encoding.UTF8.GetString(Encode(configured).AsSpan(ProtocolLimits.HeaderLength));
+        Assert.StartsWith("{\"type\":\"hello\",\"player_id\":\"configured\",\"config_source\":\"server\",\"name\":null,", json);
+        Assert.Contains("\"options\":null,\"device\":null},\"capabilities\":null,", json);
+        Assert.Equal<ControlMessage>(configured, DecodeControl(Encoding.UTF8.GetBytes(json)));
+        Assert.Equal<ControlMessage>(configured,
+            DecodeControl(Encoding.UTF8.GetBytes(json.Replace("\"name\":null,", string.Empty).Replace(",\"capabilities\":null", string.Empty))));
+        Assert.Equal(ProtocolError.InvalidControl,
+            DecodeControlError(Encoding.UTF8.GetBytes(json.Replace("\"config_source\":\"server\",", string.Empty))));
+
+        ControlMessage.Hello resumed = Hello("configured") with { ConfigSource = ConfigSource.Server, Name = null };
+        Assert.Equal<ControlMessage>(resumed, DecodeControl(Encode(resumed).AsSpan(ProtocolLimits.HeaderLength)));
+
+        string previous = Encoding.UTF8.GetString(Encode(Hello("previous")).AsSpan(ProtocolLimits.HeaderLength))
+            .Replace("\"config_source\":\"player\",", string.Empty)
+            .Replace($"\"protocol_version\":{ProtocolVersion.Current}", "\"protocol_version\":2");
+        HelloPreview preview = Assert.IsType<HelloPreview>((await ReadHello(previous))?.OtherVersion);
+        Assert.Equal(new HelloPreview("previous", "test-player", "0.1.0", "linux", 2), preview);
+    }
+
+    /// <summary>
+    /// The device list, the read of a device, the output configuration and its answer, and the missing device travel
+    /// with their snake_case fields and read back equal
+    /// </summary>
+    [Fact]
+    public void OutputConfigurationMessagesRoundTrip()
+    {
+        OutputConfig full = new OutputConfig
+        {
+            Device = new DeviceRef { Backend = OutputBackend.Alsa, Id = "hw:CARD=DAC,DEV=0" },
+            Volume = VolumeControl.Hardware,
+            Mixer = new MixerChoice { Name = "PCM", Index = 1, Id = null },
+            Dsd = DsdChoice.U16le,
+            Access = DeviceAccess.Exclusive,
+            MaxRateHz = null,
+            RatesHz = [44_100, 96_000],
+            OutputBufferKib = 2048,
+            DeviceBuffer = new BufferRequest(BufferRequestUnit.Frames, 4096),
+            DevicePeriod = new PeriodRequest(PeriodRequestUnit.Count, 4),
+            PcmSample = DeviceSample.S24In32Le,
+            Io = OutputIo.MemoryMapped,
+            AlsaDoubleOpen = true,
+            AlsaPcmBridge = false,
+            RealtimePriority = 45,
+            RateChangeDelayMs = 250,
+            DsdSwitchDelayMs = 500,
+            IdleCloseSeconds = 30,
+        };
+        ControlMessage.SetOutputConfig set = new ControlMessage.SetOutputConfig { Session = Session(5), RequestId = 3, Config = full };
+        string setJson = Encoding.UTF8.GetString(Encode(set).AsSpan(ProtocolLimits.HeaderLength));
+        Assert.Equal(
+            "{\"type\":\"set_output_config\",\"session\":\"05050505050505050505050505050505\",\"request_id\":\"3\",\"config\":{" +
+            "\"device\":{\"backend\":\"alsa\",\"id\":\"hw:CARD=DAC,DEV=0\"},\"volume\":\"hardware\"," +
+            "\"mixer\":{\"name\":\"PCM\",\"index\":1,\"id\":null},\"dsd\":\"u16le\",\"access\":\"exclusive\",\"max_rate_hz\":null," +
+            "\"rates_hz\":[44100,96000],\"output_buffer_kib\":2048,\"device_buffer\":{\"frames\":4096},\"device_period\":{\"count\":4}," +
+            "\"pcm_sample\":\"s24_in32_le\",\"io\":\"memory_mapped\",\"alsa_double_open\":true,\"alsa_pcm_bridge\":false," +
+            "\"realtime_priority\":45,\"rate_change_delay_ms\":250,\"dsd_switch_delay_ms\":500,\"idle_close_seconds\":30}}",
+            setJson);
+        Assert.Equal<ControlMessage>(set, DecodeControl(Encoding.UTF8.GetBytes(setJson)));
+        Assert.Equal("[\"dop\",\"dop24\",\"dop24_3\",\"native\",\"u8\",\"u16le\",\"u16be\",\"u32le\",\"u32be\"]",
+            "[" + string.Join(",", Enum.GetValues<DsdChoice>().Select(choice => JsonSerializer.Serialize(choice, ProtocolJsonContext.Default.DsdChoice))) + "]");
+        OutputConfig plain = full with
+        {
+            Device = new DeviceRef { Backend = OutputBackend.Stdout, Id = null }, Volume = VolumeControl.Software, Mixer = null,
+            Dsd = null, MaxRateHz = 192_000, RatesHz = null, OutputBufferKib = null, DeviceBuffer = null, DevicePeriod = null,
+            PcmSample = null, Io = null, RealtimePriority = null, IdleCloseSeconds = null,
+        };
+        ControlMessage plainSet = set with { Config = plain };
+        Assert.Equal(plainSet, DecodeControl(Encode(plainSet).AsSpan(ProtocolLimits.HeaderLength)));
+
+        ControlMessage[] messages =
+        [
+            new ControlMessage.ListDevices { Session = Session(5), RequestId = 1 },
+            new ControlMessage.Devices
+            {
+                Session = Session(5), RequestId = 1, Backends = [OutputBackend.Alsa],
+                Listed =
+                [
+                    new ListedDevice
+                    {
+                        Backend = OutputBackend.Alsa, Id = "hw:CARD=DAC,DEV=0", Name = "hw:CARD=DAC,DEV=0", Description = "USB DAC",
+                        Mixers = [new MixerChoice { Name = "PCM", Index = 0 }],
+                    },
+                    new ListedDevice
+                    {
+                        Backend = OutputBackend.Asio, Id = "{0001}", Name = "ASIO DAC", Description = null,
+                        Mixers = [new MixerChoice { Name = "Speakers", Id = "{0.0.0.00000000}.{guid}" }],
+                    },
+                ],
+                Error = null,
+            },
+            new ControlMessage.Devices { Session = Session(5), RequestId = 2, Backends = [], Listed = [], Error = "no devices" },
+            new ControlMessage.QueryDevice { Session = Session(5), RequestId = 3, Device = new DeviceRef { Backend = OutputBackend.Wasapi } },
+            new ControlMessage.DeviceQueried
+            {
+                Session = Session(5), RequestId = 3, Device = new DeviceRef { Backend = OutputBackend.Alsa, Id = "hw:AUDIO" },
+                Capabilities = Info().Device!.Capabilities, HardwareVolume = true, Error = null,
+            },
+            new ControlMessage.DeviceQueried
+            {
+                Session = Session(5), RequestId = 4, Device = new DeviceRef { Backend = OutputBackend.Alsa, Id = "hw:AUDIO" },
+                Capabilities = null, HardwareVolume = false, Error = "busy",
+            },
+            new ControlMessage.OutputConfigApplied { Session = Session(5), RequestId = 3, Result = ConfigResult.Applied },
+            new ControlMessage.OutputConfigApplied
+            {
+                Session = Session(5), RequestId = 3, Result = ConfigResult.Rejected, Code = ConfigError.MixerAbsent, Message = "no PCM control",
+            },
+            new ControlMessage.OutputConfigApplied { Session = Session(5), RequestId = 3, Result = ConfigResult.DeviceAbsent },
+            new ControlMessage.DeviceAbsent { Session = Session(5), Device = new DeviceRef { Backend = OutputBackend.CoreAudio, Id = "uid" } },
+        ];
+        foreach (ControlMessage message in messages)
+            Assert.Equal(message, DecodeControl(Encode(message).AsSpan(ProtocolLimits.HeaderLength)));
+
+        string devicesJson = Encoding.UTF8.GetString(Encode(messages[1]).AsSpan(ProtocolLimits.HeaderLength));
+        Assert.Contains("\"backends\":[\"alsa\"],\"devices\":[{\"backend\":\"alsa\",\"id\":\"hw:CARD=DAC,DEV=0\",\"name\":\"hw:CARD=DAC,DEV=0\"," +
+                        "\"description\":\"USB DAC\",\"mixers\":[{\"name\":\"PCM\",\"index\":0,\"id\":null}]}", devicesJson);
+        Assert.EndsWith("\"result\":\"rejected\",\"code\":\"mixer_absent\",\"message\":\"no PCM control\"}",
+            Encoding.UTF8.GetString(Encode(messages[7]).AsSpan(ProtocolLimits.HeaderLength)));
+        Assert.Contains("\"result\":\"device_absent\"", Encoding.UTF8.GetString(Encode(messages[8]).AsSpan(ProtocolLimits.HeaderLength)));
+    }
+
+    /// <summary>
+    /// The widest device list within <see cref="ProtocolLimits.MaxDeviceList"/>, with texts that JSON escapes into two
+    /// bytes each, fits a control frame with the rest of its message; one byte more is refused
+    /// </summary>
+    [Fact]
+    public void WidestDeviceListFitsAControlFrame()
+    {
+        string widest = new string('"', ProtocolLimits.MaxInfoText);
+        MixerChoice mixer = new MixerChoice { Name = widest, Index = uint.MaxValue, Id = widest };
+        List<ListedDevice> devices = new List<ListedDevice>();
+        int bytes = 0;
+        while (devices.Count < ProtocolLimits.MaxListedDevices)
+        {
+            ListedDevice device = new ListedDevice
+            {
+                Backend = OutputBackend.CoreAudio, Id = widest, Name = widest, Description = widest, Mixers = [],
+            };
+            List<MixerChoice> mixers = new List<MixerChoice>();
+            while (mixers.Count < ProtocolLimits.MaxDeviceMixers
+                   && bytes + device.ListBytes + (mixers.Count + 1) * mixer.ListBytes <= ProtocolLimits.MaxDeviceList)
+                mixers.Add(mixer);
+            device = device with { Mixers = ValueList.Create(mixers.ToArray()) };
+            if (bytes + device.ListBytes > ProtocolLimits.MaxDeviceList)
+                break;
+            devices.Add(device);
+            bytes += device.ListBytes;
+        }
+        ListedDevice shortest = new ListedDevice { Backend = OutputBackend.CoreAudio, Id = "\"", Name = "\"", Mixers = [] };
+        while (devices.Count < ProtocolLimits.MaxListedDevices && bytes + shortest.ListBytes <= ProtocolLimits.MaxDeviceList)
+        {
+            devices.Add(shortest);
+            bytes += shortest.ListBytes;
+        }
+        ControlMessage.Devices full = new ControlMessage.Devices
+        {
+            Session = Session(6), RequestId = ulong.MaxValue,
+            Backends = [OutputBackend.Alsa, OutputBackend.Oss, OutputBackend.CoreAudio, OutputBackend.Wasapi, OutputBackend.Asio],
+            Listed = ValueList.Create(devices.ToArray()), Error = widest,
+        };
+
+        Assert.Null(full.Validate());
+        Assert.True(Encode(full).Length <= ProtocolLimits.HeaderLength + ProtocolLimits.MaxControlBody);
+        ControlMessage.Devices over = full with
+        {
+            Listed = ValueList.Create(devices.Append(shortest with { Id = new string('"', ProtocolLimits.MaxDeviceList - bytes) }).ToArray()),
+        };
+        Assert.Equal(TypeError.InvalidDevice, over.Validate());
+    }
+
+    /// <summary>
+    /// The question of the discovery is <c>{"type":"discover"}</c>, and the answer of a server carries its name, its
+    /// protocol version, its address when it has one and its port. A datagram that is not JSON, or lacks a field of
+    /// the answer, reads as nothing
+    /// </summary>
+    [Fact]
+    public void DiscoveryReadsOnlyItsDatagrams()
+    {
+        Assert.Equal("{\"type\":\"discover\"}", Encoding.UTF8.GetString(new DiscoverRequest().ToBytes()));
+        Assert.NotNull(DiscoverRequest.Read("{\"extra\":[1],\"type\":\"discover\"}"u8));
+        Assert.Null(DiscoverRequest.Read("{\"type\":\"luxdsp\"}"u8));
+        Assert.Null(DiscoverRequest.Read("discover"u8));
+
+        DiscoverAnswer answer = new DiscoverAnswer("studio", ProtocolVersion.Current, "192.168.1.10", 8790);
+        string json = Encoding.UTF8.GetString(answer.ToBytes());
+        Assert.Equal($"{{\"type\":\"luxdsp\",\"name\":\"studio\",\"protocol_version\":{ProtocolVersion.Current},\"address\":\"192.168.1.10\",\"port\":8790}}", json);
+        Assert.Equal(answer, DiscoverAnswer.Read(Encoding.UTF8.GetBytes(json)));
+        Assert.Equal(answer with { Address = null },
+            DiscoverAnswer.Read("{\"port\":8790,\"name\":\"studio\",\"protocol_version\":3,\"type\":\"luxdsp\",\"future\":{}}"u8));
+        string[] ignored =
+        [
+            "",
+            "[]",
+            "{\"type\":\"luxdsp\"",
+            json.Replace("\"luxdsp\"", "\"discover\""),
+            json.Replace("\"name\":\"studio\",", string.Empty),
+            json.Replace("\"name\":\"studio\"", "\"name\":\"\""),
+            json.Replace($"\"protocol_version\":{ProtocolVersion.Current},", string.Empty),
+            json.Replace("8790", "0"),
+            json.Replace("8790", "70000"),
+            json.Replace("192.168.1.10", "lounge"),
+        ];
+        foreach (string datagram in ignored)
+            Assert.Null(DiscoverAnswer.Read(Encoding.UTF8.GetBytes(datagram)));
+    }
+
     #endregion
 
     #region Internal methods
@@ -1062,6 +1285,7 @@ public sealed class WireContractTests
         return new ControlMessage.Hello
         {
             PlayerId = playerId,
+            ConfigSource = ConfigSource.Player,
             Name = "test-player",
             Info = Info(),
             Capabilities = new Capabilities { Formats = [Pcm32()], MaxAudioPayload = 16 * 1024 },

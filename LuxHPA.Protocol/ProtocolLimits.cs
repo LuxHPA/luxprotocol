@@ -71,6 +71,36 @@ public static class ProtocolLimits
     /// <summary>Longest player id, in bytes</summary>
     internal const int MaxPlayerId = 128;
 
+    /// <summary>Largest number of devices in <see cref="Messages.ControlMessage.Devices"/></summary>
+    public const int MaxListedDevices = 128;
+
+    /// <summary>Largest number of hardware volume controls of one <see cref="Messages.ListedDevice"/></summary>
+    public const int MaxDeviceMixers = 32;
+
+    /// <summary>
+    /// Largest device list of <see cref="Messages.ControlMessage.Devices"/>, as the sum of
+    /// <see cref="Messages.ListedDevice.ListBytes"/> of its devices. The texts of a device carry no control
+    /// characters, so JSON escapes a byte of them into at most two, and each device and control counts
+    /// <see cref="DeviceOverhead"/> and <see cref="MixerOverhead"/> bytes for its fields: a list within this limit stays
+    /// inside <see cref="MaxControlBody"/> with the rest of the message.
+    /// </summary>
+    public const int MaxDeviceList = 30 * 1024;
+
+    /// <summary>
+    /// Bytes a device counts in <see cref="MaxDeviceList"/> besides its texts: at least the JSON of its fields with
+    /// empty strings
+    /// </summary>
+    public const int DeviceOverhead = 96;
+
+    /// <summary>
+    /// Bytes a hardware volume control counts in <see cref="MaxDeviceList"/> besides its texts: at least the JSON of
+    /// its fields with empty strings
+    /// </summary>
+    public const int MixerOverhead = 48;
+
+    /// <summary>Largest number of rates in <see cref="Messages.OutputConfig.RatesHz"/></summary>
+    public const int MaxConfigRates = 20;
+
     /// <summary>A gain of 1 in Q16.16, the highest gain of <see cref="Messages.ControlMessage.Volume"/></summary>
     public const int UnityGainQ16_16 = 65_536;
 

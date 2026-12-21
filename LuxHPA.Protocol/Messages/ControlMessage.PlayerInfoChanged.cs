@@ -14,11 +14,12 @@ public abstract partial record ControlMessage
         /// <summary>Session of <see cref="Welcome"/></summary>
         public required SessionId Session { get; init; }
 
-        /// <summary>The information that holds now</summary>
+        /// <summary>The information that holds now, with its options and its device</summary>
         public required PlayerInfo Info { get; init; }
 
         /// <inheritdoc />
-        internal override TypeError? Validate() => this.Info.Validate();
+        internal override TypeError? Validate() =>
+            this.Info.Options is null || this.Info.Device is null ? TypeError.InvalidPlayerInfo : this.Info.Validate();
 
         /// <inheritdoc />
         internal override void Write(Utf8JsonWriter writer)

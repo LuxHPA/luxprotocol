@@ -451,7 +451,7 @@ public sealed class ValidationContractTests
     public void PlayerInfoBoundsItsFields()
     {
         PlayerInfo info = WireContractTests.Info();
-        DeviceCapabilities capabilities = info.Device.Capabilities!;
+        DeviceCapabilities capabilities = info.Device!.Capabilities!;
         PcmSupport pcm = capabilities.Pcm[0];
 
         Assert.Null(info.Validate());
@@ -459,12 +459,12 @@ public sealed class ValidationContractTests
         Assert.Equal(TypeError.InvalidPlayerInfo, (info with { Platform = info.Platform with { Os = new string('a', 257) } }).Validate());
         Assert.Null((info with { Platform = info.Platform with { Os = new string('a', 256) } }).Validate());
         Assert.Equal(TypeError.InvalidPlayerInfo, (info with { Platform = info.Platform with { HostName = "a\u0085b" } }).Validate());
-        Assert.Equal(TypeError.InvalidPlayerInfo, (info with { Device = info.Device with { Name = "a\u007fb" } }).Validate());
-        Assert.Equal(TypeError.InvalidPlayerInfo, (info with { Device = info.Device with { Backend = OutputBackend.External("") } }).Validate());
-        Assert.Equal(TypeError.InvalidPlayerInfo, (info with { Options = info.Options with { RatesHz = [] } }).Validate());
-        Assert.Equal(TypeError.InvalidPlayerInfo, (info with { Options = info.Options with { RatesHz = [44_100, 0] } }).Validate());
-        Assert.Null((info with { Options = info.Options with { RatesHz = [44_100] } }).Validate());
-        Assert.Equal(TypeError.InvalidPlayerInfo, (info with { Device = info.Device with { Applied = info.Device.Applied! with { SampleRateHz = 0 } } }).Validate());
+        Assert.Equal(TypeError.InvalidPlayerInfo, (info with { Device = info.Device! with { Name = "a\u007fb" } }).Validate());
+        Assert.Equal(TypeError.InvalidPlayerInfo, (info with { Device = info.Device! with { Backend = OutputBackend.External("") } }).Validate());
+        Assert.Equal(TypeError.InvalidPlayerInfo, (info with { Options = info.Options! with { RatesHz = [] } }).Validate());
+        Assert.Equal(TypeError.InvalidPlayerInfo, (info with { Options = info.Options! with { RatesHz = [44_100, 0] } }).Validate());
+        Assert.Null((info with { Options = info.Options! with { RatesHz = [44_100] } }).Validate());
+        Assert.Equal(TypeError.InvalidPlayerInfo, (info with { Device = info.Device! with { Applied = info.Device!.Applied! with { SampleRateHz = 0 } } }).Validate());
 
         PcmSupport inverted = pcm with { Range = new RateRange { MinHz = 2, MaxHz = 1 } };
         PcmSupport zeroMinimum = pcm with { Range = new RateRange { MinHz = 0, MaxHz = 1 } };
@@ -517,11 +517,11 @@ public sealed class ValidationContractTests
         string suffix = ",\"io\":\"auto\",\"realtime_priority\":45,\"rate_change_delay_ms\":0,\"dsd_switch_delay_ms\":0}";
 
         Assert.Equal(prefix + "\"device_buffer\":{\"milliseconds\":40},\"device_period\":{\"count\":4}" + suffix, OptionsJson(info));
-        PlayerInfo absent = info with { Options = info.Options with { DeviceBuffer = null, DevicePeriod = null } };
+        PlayerInfo absent = info with { Options = info.Options! with { DeviceBuffer = null, DevicePeriod = null } };
         Assert.Equal(prefix + "\"device_buffer\":null,\"device_period\":null" + suffix, OptionsJson(absent));
         PlayerInfo frames = info with
         {
-            Options = info.Options with
+            Options = info.Options! with
             {
                 DeviceBuffer = new BufferRequest(BufferRequestUnit.Frames, 1_764),
                 DevicePeriod = new PeriodRequest(PeriodRequestUnit.Frames, 441),
@@ -586,7 +586,7 @@ public sealed class ValidationContractTests
     /// <returns>The player information</returns>
     private static PlayerInfo WithCapabilities(PlayerInfo info, DeviceCapabilities capabilities)
     {
-        return info with { Device = info.Device with { Capabilities = capabilities } };
+        return info with { Device = info.Device! with { Capabilities = capabilities } };
     }
 
     /// <summary>
