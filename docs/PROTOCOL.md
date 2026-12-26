@@ -728,4 +728,4 @@ LuxDSP answers the sender with one datagram:
 
 The player connects to `ws://address:port/player/control`, with `address`, or the source of the answer when absent.
 A datagram that is not JSON, or lacks these fields, is ignored. `LuxHPA.Protocol.Discovery` reads and writes both
-datagrams.
+datagrams, and `DiscoverySearch` sends the request and collects the answers for 1 s.
