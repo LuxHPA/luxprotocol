@@ -435,7 +435,9 @@ A player asked for the device it has open answers with its last read, without op
 
 - `applied`: the player plays with the configuration and declares next, in the same session or in the one it
   reconnects with at once, `capabilities_changed` and `player_info_changed`.
-- `rejected`: the player stays as it was.
+- `rejected`: the player stays as it was. When the device of the configuration saved on the server, the one sent before
+  `set_log_level`, is listed and does not open, as when another program holds it, the player keeps that configuration,
+  tries the device again and, once it opens, declares `capabilities_changed` and `player_info_changed`.
 - `device_absent`: the device is not in the list of the player, or the default device of the system does not open. The
   player keeps the configuration, declares no formats and waits for the device. It comes only at the start of a
   session; a configuration given later with a missing device is `rejected` with `device_unreadable`.
