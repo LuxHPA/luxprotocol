@@ -673,6 +673,10 @@ LuxDSP. A suspended session keeps its epoch and the blocks the player has not co
 commands of the music server to it. A `hello` with `resume` takes the session back within the grace; at its end the
 server closes the session and the music server gets a stop.
 
+A player that gives its session up, as LuxPlayer does when it stops, closes both connections with the WebSocket close
+status 1001 (going away). The server then ends the session at once, and the music server is free to take the player from
+another LuxDSP.
+
 The player takes the link for dead after two `heartbeat_interval_ms` without a frame (4 s with LuxDSP) and connects
 again at once, then after a pause that starts at 250 ms and doubles up to 2 s while `grace_ms` lasts, and up to 10 s
 after it; the pause starts over once a session is ready. It goes on playing what it buffered meanwhile.
