@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
-using System.Net.NetworkInformation;
 using System.Net.Sockets;
 
 namespace LuxHPA.Protocol.Discovery;
@@ -36,7 +34,7 @@ public static class DiscoverySearch
     /// <returns>The servers that answered</returns>
     public static List<DiscoveredServer> Ask(Func<bool> stopping, Action<string> trace)
     {
-        return Ask(Broadcasts().Select(address => new IPEndPoint(address, DiscoverRequest.Port)), stopping, trace);
+        return Ask(LocalNetwork.Broadcasts().Select(address => new IPEndPoint(address, DiscoverRequest.Port)), stopping, trace);
     }
 
     #endregion
@@ -101,35 +99,6 @@ public static class DiscoverySearch
                 found.Add(new DiscoveredServer(answer, address));
         }
         return found;
-    }
-
-    #endregion
-
-    #region Private methods
-
-    /// <summary>
-    /// The broadcast addresses of the active IPv4 interfaces, and 255.255.255.255
-    /// </summary>
-    /// <returns>The addresses, without repeats</returns>
-    private static IEnumerable<IPAddress> Broadcasts()
-    {
-        HashSet<IPAddress> broadcasts = new HashSet<IPAddress> { IPAddress.Broadcast };
-
-        foreach (NetworkInterface network in NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (network.OperationalStatus != OperationalStatus.Up || network.NetworkInterfaceType == NetworkInterfaceType.Loopback)
-                continue;
-            foreach (UnicastIPAddressInformation unicast in network.GetIPProperties().UnicastAddresses)
-            {
-                if (unicast.Address.AddressFamily != AddressFamily.InterNetwork || unicast.PrefixLength is <= 0 or >= 32)
-                    continue;
-                byte[] address = unicast.Address.GetAddressBytes();
-                BinaryPrimitives.WriteUInt32BigEndian(address,
-                    BinaryPrimitives.ReadUInt32BigEndian(address) | (uint.MaxValue >> unicast.PrefixLength));
-                broadcasts.Add(new IPAddress(address));
-            }
-        }
-        return broadcasts;
     }
 
     #endregion
