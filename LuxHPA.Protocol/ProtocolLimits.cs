@@ -69,7 +69,7 @@ public static class ProtocolLimits
     internal const int MaxInfoEntries = 64;
 
     /// <summary>Longest player id, in bytes</summary>
-    internal const int MaxPlayerId = 128;
+    public const int MaxPlayerId = 128;
 
     /// <summary>Largest number of devices in <see cref="Messages.ControlMessage.Devices"/></summary>
     public const int MaxListedDevices = 128;

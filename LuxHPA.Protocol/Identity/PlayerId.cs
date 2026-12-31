@@ -39,14 +39,10 @@ public static class PlayerId
         return null;
     }
 
-    #endregion
-
-    #region Internal methods
-
     /// <summary>Checks that a player id is 1 to 128 ASCII letters, digits, <c>.</c>, <c>_</c> or <c>-</c></summary>
     /// <param name="playerId">The id</param>
     /// <returns><see langword="null"/> when the id is valid, otherwise why it is not</returns>
-    internal static IdentityError? Validate(string playerId)
+    public static IdentityError? Validate(string playerId)
     {
         // The length counts UTF-8 bytes, as the id travels
         int length = Encoding.UTF8.GetByteCount(playerId);

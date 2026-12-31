@@ -487,7 +487,7 @@ PCM, native DSD and DoP entries together.
 | OutputBackend | `"alsa"`, `"oss"`, `"coreaudio"`, `"wasapi"`, `"asio"`, `"stdout"`, or `{"external": {"provider": "…"}}` for an output of the application that embeds the player |
 
 `follows_server` true: the player applies the level of `neutral_volume` on its device scale, mutes on gain 0 and goes
-to unity when the music server holds the level fixed.
+to unity when the music server holds the level fixed; an application that embeds LuxPlayer may hold a lower gain there.
 
 **OutputDevice**: `format` DeviceFormat; `access` DeviceAccess?; `volume` VolumeControl; `delay_us` u32?, from writing a
 sample to its presentation at the DAC.
@@ -518,8 +518,8 @@ range), `muted` bool.
 | `alsa_double_open` | bool | ALSA opens the device twice |
 | `alsa_pcm_bridge` | bool | ALSA opens PCM at 44.1 kHz on a switch to native DSD |
 | `realtime_priority` | u32? | of the output thread |
-| `rate_change_delay_ms` | u32 | pause after a rate change |
-| `dsd_switch_delay_ms` | u32 | pause after a switch between PCM and DSD |
+| `rate_change_delay_ms` | u32 | pause around a rate change, half before the output opens again and half after |
+| `dsd_switch_delay_ms` | u32 | pause around a switch between PCM and DSD, split the same way |
 | `idle_close_seconds` | u32? | idle time after which the output closes; null keeps it open |
 
 Whether the fields fit together, and fit the backend, is the player's to check: a configuration it cannot play is
@@ -637,6 +637,8 @@ music server's in `volume`, the player's device in `device_volume_changed`. A pl
 takes from the gains only 0, as mute, and otherwise sets its level from `neutral_volume`. With software volume the
 player scales the samples, linear in dB from −60 dB at 0 to 0 dB at 100. The server converts the neutral volume of
 `device_volume_changed` to the volume curve of the music server.
+
+While its output is blocked, LuxPlayer keeps only the latest `volume` waiting: a single `volume_applied` answers it.
 
 ## Errors
 

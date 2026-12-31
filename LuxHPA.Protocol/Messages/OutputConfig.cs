@@ -59,10 +59,10 @@ public sealed record OutputConfig : IJsonWritable
     /// <summary>The real-time priority of the output thread; null keeps the default of the player</summary>
     public uint? RealtimePriority { get; init; }
 
-    /// <summary>Pause before playing after a rate change</summary>
+    /// <summary>Pause around a rate change, half before the output opens again and half after</summary>
     public required uint RateChangeDelayMs { get; init; }
 
-    /// <summary>Pause before playing after a switch between PCM and DSD</summary>
+    /// <summary>Pause around a switch between PCM and DSD, split as <see cref="RateChangeDelayMs"/></summary>
     public required uint DsdSwitchDelayMs { get; init; }
 
     /// <summary>Idle time after which the output closes, in seconds; null keeps it open</summary>
