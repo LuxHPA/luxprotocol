@@ -625,9 +625,9 @@ output needs to start, as at the start of the epoch, or once every block up to `
 
 `pause_for`, `skip` and `resume_at` carry a `command_id`, one more than the previous in the session in LuxDSP. The
 player answers each with `control_result`: `applied` when installed, then `completed` (the pause is over, the
-deadline came, the skip finished) or `superseded` (replaced by a later command, `stop` or `flush`); or `rejected`
-at once with `stale_command` (an id not above the last one of the same epoch), `invalid_state` or
-`buffer_overflow`. LuxDSP keeps at most 64 commands outstanding. For Opus, `skip` and `pause_for` act on frames at
+deadline came, the skip finished) or `superseded` (replaced by a later command, `stop` or `flush`, also before it was
+installed, without `applied`); or `rejected` at once with `stale_command` (an id not above the last one of the same
+epoch), `invalid_state` or `buffer_overflow`. LuxDSP keeps at most 64 commands outstanding. For Opus, `skip` and `pause_for` act on frames at
 48 kHz, and the `advanced_units` of a `skip` counts frames at 48 kHz.
 
 ### Volume
@@ -698,6 +698,8 @@ already holds as the same message:
 
 | Server state | Player `resume` | After `session_ready` |
 |---|---|---|
+| output configuration sent, not answered | any | the server sends `set_output_config` again |
+| `music_server_volume` sent | any | the server sends `music_server_volume` again |
 | no open epoch | no epoch, or one the server closed | nothing |
 | `stop` or `flush` sent, not answered | that epoch, or none | the server sends the `stop` or `flush` again; a player that already closed the epoch answers again with its `stopped` or `flushed` |
 | `prepare` sent, `prepared` not received | another epoch, or none | the server sends `prepare` again |
