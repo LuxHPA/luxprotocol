@@ -516,7 +516,7 @@ range), `muted` bool.
 | `pcm_sample` | DeviceSample? | the sample the player is limited to |
 | `io` | OutputIo? | |
 | `alsa_double_open` | bool | ALSA opens the device twice |
-| `alsa_pcm_bridge` | bool | ALSA opens PCM at 44.1 kHz on a switch to native DSD |
+| `alsa_pcm_bridge` | bool | ALSA opens PCM at 44.1 kHz between PCM and native DSD at the same rate |
 | `realtime_priority` | u32? | of the output thread |
 | `rate_change_delay_ms` | u32 | pause around a rate change, half before the output opens again and half after |
 | `dsd_switch_delay_ms` | u32 | pause around a switch between PCM and DSD, split the same way |

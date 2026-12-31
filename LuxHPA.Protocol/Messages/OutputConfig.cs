@@ -53,7 +53,7 @@ public sealed record OutputConfig : IJsonWritable
     /// <summary>ALSA opens the device twice, for the drivers that need it</summary>
     public required bool AlsaDoubleOpen { get; init; }
 
-    /// <summary>ALSA opens PCM at 44.1 kHz on a switch to native DSD, for the drivers that need it</summary>
+    /// <summary>ALSA opens PCM at 44.1 kHz between PCM and native DSD at the same rate, for the drivers that need it</summary>
     public required bool AlsaPcmBridge { get; init; }
 
     /// <summary>The real-time priority of the output thread; null keeps the default of the player</summary>
