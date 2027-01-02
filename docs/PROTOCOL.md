@@ -420,7 +420,8 @@ its controls plus 48. A player with more devices sends the ones that fit and log
 
 **`device_queried`**: `request_id`; `device` (DeviceRef); `capabilities` (DeviceCapabilities?), null when the read
 failed; `hardware_volume` (bool), whether the device has the control that hardware volume drives; `error` (string?).
-A player asked for the device it has open answers with its last read, without opening it.
+A player asked for the device it has open answers without opening it again: with its last read, and on Core Audio with a
+new one.
 
 **`set_output_config`**: `request_id`; `config` (OutputConfig).
 
